@@ -154,6 +154,81 @@ inline void usage(Graphics &g, float x, float y, float w, Message status, const 
           data.stale);
 }
 
+inline void header(Graphics &g, float width) {
+    const auto &c = colors;
+    g.Clear(c.background);
+    Pen rule(c.line);
+    g.DrawLine(&rule, 0.f, 70.f, width, 70.f);
+    Pen mark(c.accent, 5);
+    Point logo[] = {{35, 47}, {35, 24}, {55, 46}, {55, 23}};
+    g.DrawLines(&mark, logo, 4);
+    label(g, L"Nexdock", {68, 10, 160, 50}, c.text, 22, true);
+}
+
+inline Message buildMessage(builds::State state, bool busy) {
+    using State = builds::State;
+    if (busy)
+        return {L"Contacting GitHub", L"Waiting for the Actions workflow."};
+    switch (state) {
+    case State::Saved:
+        return {L"Saved run", L"Refresh to check this build. No request has been sent since reopening."};
+    case State::Unsaved:
+        return {L"Run ID not saved", L"Build submitted. Keep this run number and check local storage."};
+    case State::Invalid:
+        return {L"Check the source", L"Use owner/repo[/folder] and a full 40-character lowercase commit SHA."};
+    case State::Missing:
+        return {L"GitHub CLI unavailable", L"Install GitHub CLI in Program Files and sign in with gh auth login."};
+    case State::Unknown:
+        return {L"Status unknown", L"Check GitHub CLI access. Check the latest run before retrying."};
+    case State::NoRuns:
+        return {L"No runs found", L"No image builds were found on the main branch."};
+    case State::Queued:
+        return {L"Build requested", L"Refresh to check progress. The workflow runs even if you close Nexdock."};
+    case State::Running:
+        return {L"Build in progress", L"Refresh for the latest status or open the GitHub log."};
+    case State::Succeeded:
+        return {L"Image built", L"Open GitHub for logs and the image archive. Artifacts expire after three days."};
+    case State::Failed:
+        return {L"Build unsuccessful", L"Check the GitHub log for source, Dockerfile or export errors."};
+    case State::Cancelled:
+        return {L"Build cancelled", L"Check the GitHub log before starting another build."};
+    default:
+        return {L"Build history", L"Load the most recent image run on Utkarsh-ily/Nexdock."};
+    }
+}
+
+inline void buildPage(Graphics &g, float width, float height, const builds::Run &run, bool busy,
+                      bool sourceFocus, bool revisionFocus) {
+    const auto &c = colors;
+    const float x = contentLeft(width), w = width - 2 * x, y = contentTop(height);
+    label(g, L"Build an image", {x, y - 6, 270, 40}, c.text, 26, true);
+    label(g, L"GitHub Actions   /   Linux x64", {x + w - 280, y - 3, 280, 40}, c.muted, 14,
+          false, StringAlignmentFar);
+    panel(g, {x, y + 47, w, 252}, c.panel, c.line);
+    label(g, L"Public GitHub source", {x + 22, y + 58, 200, 28}, c.text, 14, true);
+    label(g, L"owner/repo  or  owner/repo/folder", {x + 196, y + 58, w - 218, 28}, c.muted, 14);
+    panel(g, {x + 22, y + 91, w - 44, 43}, c.background, sourceFocus ? c.accent : c.line, 7);
+    label(g, L"Commit SHA", {x + 22, y + 143, 125, 28}, c.text, 14, true);
+    label(g, L"40 lowercase hexadecimal characters", {x + 142, y + 143, w - 164, 28}, c.muted, 14);
+    panel(g, {x + 22, y + 176, w - 44, 43}, c.background, revisionFocus ? c.accent : c.line, 7);
+    label(g, L"Runs publicly on Utkarsh-ily/Nexdock. No deployment.", {x + 22, y + 228, w - 207, 55},
+          c.muted, 14);
+    panel(g, {x, y + 316, w, 151}, c.panel, c.line);
+    auto message = buildMessage(run.state, busy);
+    auto title = std::wstring(message.title);
+    if (!run.id.empty())
+        title += L"   #" + run.id;
+    label(g, title.c_str(), {x + 22, y + 327, w - 44, 35}, c.text, 20, true);
+    label(g, message.hint, {x + 22, y + 361, w - 44, 41}, c.muted, 14);
+    if (!run.source.empty() && !run.id.empty()) {
+        auto name = run.source;
+        if (name.size() > 19)
+            name = L"…" + name.substr(name.size() - 18);
+        label(g, name.c_str(), {x + 22, y + 406, w - 410, 24}, c.text, 13, true);
+        label(g, run.revision.substr(0, 12).c_str(), {x + 22, y + 430, w - 410, 24}, c.accent, 13, true);
+    }
+}
+
 inline void dashboard(Graphics &g, float width, float height, Status state, bool focused, size_t count,
                       bool selected, const Readings &data) {
     const auto &c = colors;
@@ -162,13 +237,6 @@ inline void dashboard(Graphics &g, float width, float height, Status state, bool
                          state == Status::Duplicate || state == Status::ConfirmRemove ||
                          state == Status::Failed || state == Status::Missing;
     const Color tone = warning ? c.warning : c.accent;
-    g.Clear(c.background);
-    Pen rule(c.line);
-    g.DrawLine(&rule, 0.f, 70.f, width, 70.f);
-    Pen mark(c.accent, 5);
-    Point logo[] = {{35, 47}, {35, 24}, {55, 46}, {55, 23}};
-    g.DrawLines(&mark, logo, 4);
-    label(g, L"Nexdock", {68, 10, 160, 50}, c.text, 22, true);
     const float left = contentLeft(width), w = width - 2 * left;
     float y = contentTop(height);
     if (selected) {
@@ -210,9 +278,10 @@ inline void button(const DRAWITEMSTRUCT &item, float scale) {
     g.ScaleTransform(scale, scale);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-    g.Clear(item.CtlID == 2 ? c.background : c.panel);
+    g.Clear(item.CtlID == 2 || item.CtlID == 11 ? c.background : c.panel);
     float w = item.rcItem.right / scale, h = item.rcItem.bottom / scale;
-    bool primary = (item.CtlID == 1 || item.CtlID == 10) && !(item.itemState & ODS_DISABLED);
+    bool primary = (item.CtlID == 1 || item.CtlID == 10 || item.CtlID == 14) &&
+                   !(item.itemState & ODS_DISABLED);
     Color fill = primary ? c.accent : c.panel;
     if (item.itemState & ODS_SELECTED)
         fill = c.muted;

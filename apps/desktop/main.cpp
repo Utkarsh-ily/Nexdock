@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #include <objidl.h>
 #include <dwmapi.h>
 #include <algorithm>
@@ -9,6 +10,10 @@
 
 namespace {
 constexpr UINT resultMessage = WM_APP + 1;
+constexpr UINT buildResult = WM_APP + 2;
+HWND switchPage, source, revision, startBuild, latest, checkBuild, logs;
+bool buildingPage = false;
+builds::Run displayed, incoming;
 HWND save, theme, summary, address, test, picker, add, removeProfile, refresh;
 constexpr UINT_PTR staleTimer = 1;
 std::optional<metrics::Sample> sample;
@@ -24,9 +29,9 @@ std::thread worker;
 
 float scale(HWND window) { return GetDpiForWindow(window) / 96.f; }
 
-std::wstring input() {
+std::wstring input(HWND field = address) {
     wchar_t text[326]{};
-    GetWindowText(address, text, 326);
+    GetWindowText(field, text, 326);
     return text;
 }
 
@@ -64,6 +69,8 @@ void selectProfile(size_t index) {
 
 void updateReadings(HWND window) {
     KillTimer(window, staleTimer);
+    if (buildingPage)
+        return;
     readings = {};
     if (sample) {
         const auto &s = *sample;
@@ -85,14 +92,65 @@ void updateReadings(HWND window) {
     InvalidateRect(window, nullptr, FALSE);
 }
 
+void showBuild(HWND window) {
+    const bool busy = worker.joinable();
+    const bool hasRun = builds::validId(displayed.id);
+    const bool active = displayed.state == builds::State::Queued ||
+                        displayed.state == builds::State::Unsaved ||
+                        displayed.state == builds::State::Running;
+    EnableWindow(switchPage, !busy);
+    EnableWindow(theme, !busy);
+    for (auto control : {source, revision, latest})
+        EnableWindow(control, !busy);
+    EnableWindow(startBuild, !busy && !active);
+    EnableWindow(checkBuild, !busy && hasRun);
+    EnableWindow(logs, !busy && hasRun);
+    auto info = ui::buildMessage(displayed.state, busy);
+    auto text = std::wstring(info.title) + L". " + info.hint;
+    if (hasRun)
+        text += L" Run " + displayed.id + L" " + displayed.source + L" " + displayed.revision;
+    SetWindowText(summary, text.c_str());
+    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, summary, OBJID_CLIENT, CHILDID_SELF);
+    InvalidateRect(window, nullptr, FALSE);
+}
+
+void requestBuild(HWND window, builds::Action action) {
+    incoming = displayed;
+    if (action == builds::Action::Start) {
+        incoming = {builds::State::Empty, {}, input(source), input(revision)};
+        if (!builds::validSource(incoming.source) || !builds::validRevision(incoming.revision)) {
+            displayed.state = builds::State::Invalid;
+            showBuild(window);
+            SetFocus(!builds::validSource(incoming.source) ? source : revision);
+            return;
+        }
+    }
+    worker = std::thread([window, action] {
+        builds::request(incoming, action);
+        if (action == builds::Action::Start && incoming.state == builds::State::Queued) {
+            local::Settings record;
+            record.lastBuild = incoming.id;
+            if (!local::sync(local::Action::SaveBuild, record))
+                incoming.state = builds::State::Unsaved;
+        }
+        PostMessage(window, buildResult, 0, 0);
+    });
+    showBuild(window);
+}
+
 void show(HWND window, Status next) {
     state = next;
+    if (buildingPage) {
+        showBuild(window);
+        return;
+    }
     bool busy = worker.joinable();
     bool retry = state == Status::StorageError;
     const bool confirm = state == Status::ConfirmRemove;
     const bool editing = state == Status::Editing || state == Status::Invalid || state == Status::Duplicate;
     const bool cancel = editing || state == Status::NewProfile;
     const bool ready = !busy && !retry;
+    EnableWindow(switchPage, ready && !confirm);
     ShowWindow(picker, hasSelection() && saved.profiles.size() > 1 ? SW_SHOWNA : SW_HIDE);
     auto caption = [](HWND button, const wchar_t *value) {
         wchar_t text[32]{};
@@ -116,6 +174,18 @@ void show(HWND window, Status next) {
     ShowWindow(refresh, hasSelection() ? SW_SHOWNA : SW_HIDE);
     EnableWindow(refresh, ready && hasSelection() && !editing && !confirm);
     updateReadings(window);
+}
+
+void changePage(HWND window) {
+    buildingPage = !buildingPage;
+    KillTimer(window, staleTimer);
+    for (auto control : {source, revision, startBuild, latest, checkBuild, logs})
+        ShowWindow(control, buildingPage ? SW_SHOWNA : SW_HIDE);
+    for (auto control : {address, save, test, add, removeProfile, picker, refresh})
+        ShowWindow(control, buildingPage ? SW_HIDE : SW_SHOWNA);
+    SetWindowText(switchPage, buildingPage ? L"Servers" : L"Builds");
+    show(window, state);
+    SetFocus(buildingPage ? source : address);
 }
 
 // The worker owns pending until the UI thread joins it on completion.
@@ -184,6 +254,13 @@ void layout(HWND window, int width, int height) {
         MoveWindow(control, int(x * d), int(top * d), int(size * d), int(h * d), TRUE);
     };
     place(theme, width / d - 146, 13, 117, 44);
+    place(switchPage, width / d - 254, 13, 100, 44);
+    place(source, left + 33, y + 101, w - 66, 24);
+    place(revision, left + 33, y + 186, w - 66, 24);
+    place(startBuild, left + w - 172, y + 231, 153, 50);
+    place(latest, left + w - 375, y + 406, 112, 50);
+    place(checkBuild, left + w - 258, y + 406, 95, 50);
+    place(logs, left + w - 158, y + 406, 139, 50);
     place(refresh, left + w - 172, y + 19, 153, 50);
     if (hasSelection())
         y += 42;
@@ -200,6 +277,8 @@ void layout(HWND window, int width, int height) {
                                L"Segoe UI");
         SendMessage(address, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         SendMessage(picker, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        SendMessage(source, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        SendMessage(revision, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         DeleteObject(inputFont);
         inputFont = font;
     }
@@ -219,8 +298,13 @@ void paint(HWND window, HDC target) {
         g.ScaleTransform(dpi, dpi);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
-        ui::dashboard(g, r.right / dpi, r.bottom / dpi, state, GetFocus() == address, saved.profiles.size(),
-                      hasSelection(), readings);
+        ui::header(g, r.right / dpi);
+        if (buildingPage)
+            ui::buildPage(g, r.right / dpi, r.bottom / dpi, displayed, worker.joinable(),
+                          GetFocus() == source, GetFocus() == revision);
+        else
+            ui::dashboard(g, r.right / dpi, r.bottom / dpi, state, GetFocus() == address,
+                          saved.profiles.size(), hasSelection(), readings);
     }
     BitBlt(target, 0, 0, r.right, r.bottom, buffer, 0, 0, SRCCOPY);
     SelectObject(buffer, previous);
@@ -236,6 +320,7 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
                                 0, window, reinterpret_cast<HMENU>(id), nullptr, nullptr);
         };
         theme = button(L"Light mode", 2);
+        switchPage = button(L"Builds", 11);
         summary = CreateWindow(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 0, 0, window,
                                reinterpret_cast<HMENU>(3), nullptr, nullptr);
         picker = CreateWindow(L"COMBOBOX", L"",
@@ -251,6 +336,22 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         save = button(L"Save", 1);
         test = button(L"Test connection", 5);
         refresh = button(L"Refresh metrics", 10);
+        auto edit = [&](const wchar_t *label, INT_PTR id, int limit) {
+            CreateWindow(L"STATIC", label, WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 0, 0, window,
+                         reinterpret_cast<HMENU>(id + 10), nullptr, nullptr);
+            auto field = CreateWindow(L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0, 0,
+                                      window, reinterpret_cast<HMENU>(id), nullptr, nullptr);
+            SendMessage(field, EM_SETLIMITTEXT, limit + 1, 0);
+            return field;
+        };
+        source = edit(L"Public GitHub source", 12, 160);
+        revision = edit(L"Commit SHA", 13, 40);
+        startBuild = button(L"Build image", 14);
+        latest = button(L"Latest run", 15);
+        checkBuild = button(L"Refresh", 16);
+        logs = button(L"Logs & image", 17);
+        for (auto control : {startBuild, latest, checkBuild, logs})
+            ShowWindow(control, SW_HIDE);
         applyTheme(window, true);
         run(window, local::Action::Load);
         return 0;
@@ -290,6 +391,28 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         return reinterpret_cast<LRESULT>(inputBrush);
     }
     case WM_COMMAND:
+        if (!worker.joinable() && LOWORD(w) == 11 && HIWORD(w) == BN_CLICKED && IsWindowEnabled(switchPage)) {
+            changePage(window);
+            return 0;
+        }
+        if (buildingPage && LOWORD(w) != 2) {
+            if (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS)
+                InvalidateRect(window, nullptr, FALSE);
+            if (worker.joinable() || HIWORD(w) != BN_CLICKED)
+                return 0;
+            if (LOWORD(w) == 14 && IsWindowEnabled(startBuild))
+                requestBuild(window, builds::Action::Start);
+            if (LOWORD(w) == 15)
+                requestBuild(window, builds::Action::Latest);
+            if (LOWORD(w) == 16 && IsWindowEnabled(checkBuild))
+                requestBuild(window, builds::Action::Refresh);
+            if (LOWORD(w) == 17 && builds::validId(displayed.id)) {
+                const auto url = builds::runPrefix + displayed.id;
+                if (INT_PTR(ShellExecute(window, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+                    MessageBox(window, url.c_str(), L"Open the run in your browser", MB_OK);
+            }
+            return 0;
+        }
         if (LOWORD(w) == 4) {
             if (HIWORD(w) == EN_CHANGE && IsWindowEnabled(address)) {
                 auto value = input();
@@ -332,6 +455,22 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
                 show(window, state == Status::ConfirmRemove ? Status::Saved : Status::ConfirmRemove);
         }
         return 0;
+    case buildResult:
+        if (!worker.joinable())
+            return 0;
+        worker.join();
+        if (closing) {
+            DestroyWindow(window);
+            return 0;
+        }
+        displayed = std::move(incoming);
+        if (input(source).empty() && input(revision).empty() && !displayed.source.empty()) {
+            SetWindowText(source, displayed.source.c_str());
+            SetWindowText(revision, displayed.revision.c_str());
+        }
+        showBuild(window);
+        SetFocus(IsWindowEnabled(checkBuild) ? checkBuild : source);
+        return 0;
     case resultMessage:
         if (!worker.joinable())
             return 0;
@@ -348,6 +487,9 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         }
         if (pending.result != Status::StorageError) {
             saved = std::move(pending.settings);
+            if (pending.action == local::Action::Load && pending.remote == Remote::None &&
+                !saved.lastBuild.empty())
+                displayed = {builds::State::Saved, saved.lastBuild, {}, {}};
             if (pending.action != local::Action::SaveTheme &&
                 (pending.result == Status::Empty || pending.result == Status::Saved)) {
                 SendMessage(picker, CB_RESETCONTENT, 0, 0);
@@ -379,7 +521,7 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         paint(window, reinterpret_cast<HDC>(w));
         return 0;
     case WM_DRAWITEM:
-        if (w != 3 && w != 6)
+        if (w != 3 && w != 6 && w != 22 && w != 23)
             ui::button(*reinterpret_cast<DRAWITEMSTRUCT *>(l), scale(window));
         return TRUE;
     case WM_DESTROY:
@@ -420,7 +562,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
         }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && msg.hwnd != window &&
             msg.hwnd != picker) {
-            SendMessage(msg.hwnd == address ? save : msg.hwnd, BM_CLICK, 0, 0);
+            if (msg.hwnd == source || msg.hwnd == revision)
+                SetFocus(msg.hwnd == source ? revision : startBuild);
+            else
+                SendMessage(msg.hwnd == address ? save : msg.hwnd, BM_CLICK, 0, 0);
             continue;
         }
         TranslateMessage(&msg);

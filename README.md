@@ -23,11 +23,25 @@ If metrics are unavailable, test access and check that the server can read `/pro
 
 If a check fails, confirm the address and port, verify your server's host key independently and check your [Windows OpenSSH key setup](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement). The check ignores SSH config aliases and jump hosts. It supports direct public-key authentication only. Never paste a password or private key into the address field.
 
+## Build a public repository
+
+The **Builds** page uses [GitHub CLI](https://cli.github.com/) in its standard Windows location under Program Files. Sign in with `gh auth login` for github.com. Starting a build requires workflow dispatch access to **Utkarsh-ily/Nexdock**. The repository, run name, commit, filtered log and resulting image are public to people with access to the workflow. Only submit public material you are authorized to build and share. GitHub Actions usage can count against the repository's quota.
+
+1. Open **Builds** and enter a public GitHub source such as `Utkarsh-ily/Nexdock/examples/hello`. The folder is optional and sets the entire build context.
+2. Paste a full lowercase commit SHA. For the sample use `b32cfdaa93ba07cb13860f6259b9d91de31f689d`.
+3. Choose **Build image**. The workflow runs on a disposable GitHub-hosted Ubuntu VM. You can close the app after the run number appears.
+4. Choose **Refresh** to check that run, including after restarting Nexdock. **Latest run** retrieves the repository's most recent manual image build, which may belong to another user or lag behind a new request. If submission status is unknown, check GitHub before retrying.
+5. **Logs & image** opens the run in your browser. Download the artifact within three days to obtain `image.tar`. Treat the image as untrusted. Nexdock does not execute it on your PC or deploy it to your VPS.
+
+The [build policy](tools/build_image.py) accepts one ASCII Dockerfile stage using `scratch`, an Alpine version or a BusyBox version such as `busybox:1.37.0`. Supported instructions after FROM are COPY, WORKDIR, RUN, CMD, ENTRYPOINT, EXPOSE, USER, ENV and LABEL. Use one instruction per line. No external frontend, ADD, instruction flags, heredocs, links or submodules are supported. RUN has no network. The source commit is pinned but base image version tags can change.
+
+Limits include 4,096 entries, a 64 MiB context archive, a 32 KiB Dockerfile, 64 instructions, a five-minute build and a 512 MiB image and export limit. Logs show planned instructions, filtered progress, the resulting image ID or a failure category. Command output is withheld.
+
 ## Local data
 
 `%LOCALAPPDATA%\Nexdock\workspace.sqlite3` contains the theme and up to 64 addresses and SSH usernames protected by [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). The theme is plain. Each address is visible in the app to the signed-in Windows user. Keep using the same Windows profile on the same computer to reopen it. Copying the executable to a different computer leaves this data behind.
 
-The app upgrades a single saved profile automatically. Older versions cannot open the upgraded database. If another window has changed the profiles, **Reload** opens the latest saved list and discards unsaved edits in the current window.
+Schema version 3 adds the last submitted public build ID in plain text. Upgrades preserve existing profiles and preferences. Older versions cannot open the upgraded database. If another window has changed the profiles, **Reload** opens the latest saved list and discards unsaved edits in the current window.
 
 ## Build and test
 
@@ -49,6 +63,10 @@ uv run --isolated --no-project --with asyncssh==2.25.0 python tests\ssh.py
 ```
 
 This builds a test-only executable restricted to a loopback address. The test creates temporary keys and a private known-hosts file, exercises the desktop buttons and checks the disposable server's authentication and command events. The release executable uses the Windows SSH agent and the normal known-hosts file.
+
+### Optional build checks
+
+`python -I -B tests/image.py` tests input and archive validation offline. The separate `.\tests\desktop.ps1 -HostedSample` check starts a **public GitHub Actions run** for the pinned sample and verifies the same run after closing and reopening the release executable. It requires the GitHub CLI access described above. CI does not trigger this check.
 
 ### Optional live check
 

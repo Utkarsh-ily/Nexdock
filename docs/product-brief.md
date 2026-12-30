@@ -18,7 +18,7 @@ Working name: Nexdock. Also considered: Dockyard, Forge, Shipyard, Launchpad, Ir
 ## 3. Feature scope (full vision, not the MVP)
 
 ### 3.1 Application deployment
-- GitHub integration through OAuth or a GitHub App
+- Public GitHub sources at a specific commit through the signed-in GitHub CLI. Private repositories and a GitHub App are deferred.
 - Deploy from connected repositories on demand. Unattended deployments would require separate infrastructure.
 - Branch-based deployments; multiple applications per server
 - Planned runtimes: Node.js, Python, Java, Go, PHP
@@ -89,7 +89,7 @@ The app invokes Windows OpenSSH only when requested. Use a previously verified h
 
 ### Future deployment work
 
-Run builds away from the desktop and its credentials. Treat source, Dockerfiles, scripts and dependency hooks as untrusted. The build isolation model and remote execution environment need separate approval before implementation. A connectivity check grants no ongoing authorization to run jobs.
+Run builds away from the desktop and its credentials. The user can request a Dockerfile build on a disposable GitHub-hosted runner and retrieve a short-lived image artifact. Treat source, Dockerfiles, scripts and dependency hooks as untrusted. The desktop never executes the resulting image. A connectivity check grants no ongoing authorization to run jobs.
 
 ## 5. Repository structure
 
@@ -102,7 +102,7 @@ Run builds away from the desktop and its credentials. Treat source, Dockerfiles,
 
 **Setup** — Open the executable, choose a theme, save an SSH address and test access when ready. No server is needed for setup. Select a saved Ubuntu LTS server and choose **Refresh metrics** to see a timestamped snapshot.
 
-**Deploy** — Select a saved VPS, choose a repository and revision, configure the build, review the destination, then request deployment. This is planned work.
+**Build** — Choose a public GitHub repository and commit, request a build, then check its run and logs. The desktop retains the last submitted run ID for manual refresh. Deployment to a VPS is planned separately.
 
 **Recover** — Select an earlier healthy release, check compatibility and verify the replacement before switching traffic. Application data recovery is separate from rolling back an image.
 

@@ -32,3 +32,11 @@ The standalone build replaces the milestone 1 API and PostgreSQL prototype. Its 
 The first implementation uses the Windows OpenSSH client for a bounded access check. Windows manages the keys. The app only stores a list of DPAPI-protected connection addresses and the user's preferred theme in SQLite. It does not expose an API or persist an authenticated session.
 
 The user can also request an Ubuntu LTS usage snapshot through the same SSH client. A fixed command reads aggregate CPU counters twice, one second apart, then reads memory counters and root filesystem usage. The desktop accepts a complete reply of at most 512 bytes within a ten-second process deadline. Only the current profile's latest sample is displayed. Its receipt time is UTC and its 60-second expiry uses elapsed time. No background connection, agent deployment or storage change is needed.
+
+## Image builds
+
+The optional GitHub CLI dispatches a fixed workflow on the Nexdock repository's main branch. The user must already have access. No GitHub token is stored by Nexdock. Windows SQLite schema 3 stores the last submitted public run ID separately from profile edits. The desktop queries that exact ID on request. It never automatically retries a dispatch or polls while idle.
+
+The [workflow](../.github/workflows/image.yml) checks out the trusted coordinator without persisted credentials. On a fresh hosted runner it anonymously fetches the requested commit into a bare repository. It passes only a validated tar archive to the runner's BuildKit instance. No host directories, agent sockets, secrets or extra entitlements are passed to the build. The disposable VM bounds CPU, memory and disk. Additional time and size limits apply to the job, fetch, archive and export. No shared cache, registry or VPS access is required for artifact delivery. Base images may require a public registry download.
+
+The workflow records run and attempt numbers, commit, planned instructions, bounded progress and image identity. GitHub retains the logs and artifact. A versioned image tag includes commit, run and attempt. Deployment and registry decisions remain separate.

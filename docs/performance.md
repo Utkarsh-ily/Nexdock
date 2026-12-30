@@ -1,5 +1,29 @@
 # Windows release measurements
 
+## Milestone 5 — Public GitHub image builds
+
+Measured on 2026-12-30 from the staged desktop changes based on `59db6c9` on the same Windows 11 machine, toolchain and power plan as milestone 4. The unsigned standalone executable is 247,808 bytes (242 KiB), up 34.5 KiB for the new view, request handling and saved run ID. SHA-256 is `1BC66B04CFFFB421194DCB64C9BCAE92722E5A3F6EEDBF2796A21001BB0A7B9C`. GitHub CLI 2.102.0 was used only for build requests and status. No Docker engine or permanent helper runs on the desktop.
+
+| Five repeat launches | Responsive window, median / slowest | Local data loaded, median / slowest | Theme switch, median / slowest |
+|---|---:|---:|---:|
+| Milestone 5, before compact view adjustments | 107.1 / 149.4 ms | 136.7 / 196.1 ms | 103.9 / 121.8 ms |
+| Milestone 5, final release | 178.1 / 315.5 ms | 231.7 / 353.9 ms | 220.9 / 267.3 ms |
+| Milestone 4, paired comparison | 158.7 / 182.1 ms | 195.6 / 221.5 ms | 151.1 / 222.1 ms |
+| Milestone 5, paired comparison | 172.0 / 192.5 ms | 225.2 / 249.7 ms | 167.6 / 203.5 ms |
+
+The clean checkout's first offline smoke launch took 1,764.1 ms. That was the first execution at that path, not a reboot measurement. Following the slower theme result we compared the two releases directly with `-Benchmark -LaunchOnly`. The paired medians rose 13.3 ms for launch, 29.6 ms for local load and 16.5 ms for the theme change. Startup now creates additional native controls, and a new database performs one more schema upgrade. The empty-workspace test never starts GitHub CLI. Timings varied substantially across runs, so these possible contributors have not been isolated.
+
+| Final release, 60 samples per state | Visible | Minimized |
+|---|---:|---:|
+| Average CPU, percentage of machine capacity | 0.0000% | 0.0000% |
+| Total working set, median / peak | 16.813 / 18.305 MiB | 16.203 / 16.605 MiB |
+| Private working set, median / peak | 0.625 / 2.117 MiB | 0.012 / 0.414 MiB |
+| Process read and write bytes | 0 | 0 |
+
+Compared with milestone 4, total median resident memory rose 0.622 MiB visible and 0.191 MiB minimized. Private pages are subject to trimming. Before the compact view adjustments, median private memory was 0.656 / 0.363 MiB and sampled CPU was 0.0195 / 0.0022 percent visible / minimized. The final run recorded no detectable CPU change. Both runs passed through restore and clean exit. Other test processes overlapped sampling. The counters cover the idle release process only.
+
+The [hosted sample](https://github.com/Utkarsh-ily/Nexdock/actions/runs/52753808413) ran independently on Ubuntu. The Windows test closed and reopened before checking the exact run. The runner saved an image archive of 4,673,024 bytes. No image was transferred to the desktop. The test did not measure runner CPU, network traffic, GitHub CLI peak memory, a continuous log stream, long-term leaks or a cold reboot.
+
 ## Milestone 4 — On-demand Ubuntu metrics
 
 Measured on 2026-12-30 from the working tree based on `31f56a2` with the same Windows 11 x64 machine, power plan, toolchain and [procedure](#reproduce). The unsigned standalone executable is 212,480 bytes (207.5 KiB), up 18.5 KiB for collection, validation and display. SHA-256 is `EC2159E1A44E200938CF98AF1A0E757922537B25D0C289760888E5BF015A8763`. An intermediate build with C runtime timestamp formatting was 243,200 bytes. Switching to Windows date and time formatting saved 30 KiB. The desktop has no new runtime dependencies.

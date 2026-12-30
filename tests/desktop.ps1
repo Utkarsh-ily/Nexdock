@@ -1,6 +1,10 @@
 param([switch]$Benchmark,[switch]$LaunchOnly,[switch]$Screenshot,[switch]$Live,[string]$Server,
+      [switch]$HostedSample,
       [string]$Fixture,[ValidateRange(1,65535)][int]$Port,[switch]$ExpectAccess)
 $ErrorActionPreference = 'Stop'
+if ($HostedSample -and ($env:CI -or $Fixture -or $Live -or $Benchmark -or $LaunchOnly -or $Port -or $ExpectAccess)) {
+    throw 'The public GitHub sample must run separately and outside CI.'
+}
 if ($Server -and !$Live) { throw 'A server address requires an explicit -Live run.' }
 if ($Live -and ($env:CI -or $Fixture -or $Benchmark -or $LaunchOnly -or $Screenshot -or $Port -or $ExpectAccess)) {
     throw 'Live checks must run separately on your desktop.'
@@ -180,9 +184,53 @@ foreach ($run in 1..$repeats) {
             }
             continue
         }
-        $expected = if ($Benchmark -or $run -eq 1) {'Add your first server'} else {'Server saved'}
+        $expected = if ($Benchmark -or $HostedSample -or $run -eq 1) {'Add your first server'} else {'Server saved'}
         Wait-Text $summary $expected
         $ready = $timer.Elapsed.TotalMilliseconds
+        if ($HostedSample) {
+            [void][Desktop]::Send([Desktop]::GetDlgItem($window,11),245)
+            if ($run -eq 1) { Wait-Text $summary 'Build history' }
+            else { Wait-Text $summary 'Saved run' }
+            $sha = 'b32cfdaa93ba07cb13860f6259b9d91de31f689d'
+            $repo = 'Utkarsh-ily/Nexdock/examples/hello'
+            if ($run -eq 1) {
+                [void][Desktop]::SendMessage([Desktop]::GetDlgItem($window,12),12,0,$repo)
+                [void][Desktop]::SendMessage([Desktop]::GetDlgItem($window,13),12,0,$sha)
+                $button = [Desktop]::GetDlgItem($window,14)
+                [void][Desktop]::Send($button,245)
+                if ([Desktop]::IsWindowEnabled($button)) { throw 'Duplicate dispatch allowed' }
+                Wait-Ready $theme 17000
+                $message = [Desktop]::Send($summary,13)
+                if ($message -notmatch '^Build requested.* Run (\d+) ') { throw $message }
+                $id = $Matches[1]
+                "Dispatched $id. Closing the desktop before inspecting the result."
+                if ($Screenshot) { Save-ClientImage $window 'build-request' }
+            } else {
+                if (!([Desktop]::Send($summary,13)).Contains("Run $id ")) { throw 'Wrong saved run' }
+                $confirm = [Desktop]::GetDlgItem($window,16)
+                [void][Desktop]::Send($confirm,245)
+                Wait-Ready $theme 17000
+                for ($attempt=0; $attempt -lt 20; ++$attempt) {
+                    $message = [Desktop]::Send($summary,13)
+                    if (!$message.EndsWith("Run $id $repo $sha")) { throw "Unexpected run. $message" }
+                    if ($message.StartsWith('Image built')) { break }
+                    if ($message -notmatch '^Build (in progress|requested)') { throw $message }
+                    Start-Sleep -Seconds 5
+                    [void][Desktop]::Send($confirm,245)
+                    Wait-Ready $theme 17000
+                }
+                Wait-Text $summary 'Image built'
+                Wait-Text ([Desktop]::GetDlgItem($window,12)) $repo
+                Wait-Text ([Desktop]::GetDlgItem($window,13)) $sha
+                if (![Desktop]::IsWindowEnabled([Desktop]::GetDlgItem($window,17))) {throw 'Missing logs link'}
+                [void][Desktop]::Send($theme,245)
+                Wait-Ready $theme
+                [void][Desktop]::SetWindowPos($window,[IntPtr]::Zero,0,0,720,615,6)
+                if ($Screenshot) { Save-ClientImage $window 'build-success' }
+                "Recovered and verified build $id."
+            }
+            continue
+        }
         if ($Fixture) {
             # Exercise the selected second profile. The test build refuses any other destination.
             [void][Desktop]::SendMessage($address,12,0,'alice@example.invalid')
@@ -322,6 +370,24 @@ foreach ($run in 1..$repeats) {
             Wait-Ready $theme
             Wait-Text $summary $expected
             if (!$Benchmark) {
+                $builds = [Desktop]::GetDlgItem($window,11)
+                [void][Desktop]::PostMessage($builds,256,13,0)
+                Wait-Text $summary 'Build history'
+                $source = [Desktop]::GetDlgItem($window,12)
+                $revision = [Desktop]::GetDlgItem($window,13)
+                $submit = [Desktop]::GetDlgItem($window,14)
+                [void][Desktop]::SendMessage($source,12,0,'example/repo/../unsafe')
+                [void][Desktop]::SendMessage($revision,12,0,('a' * 40))
+                [void][Desktop]::Send($submit,245)
+                Wait-Text $summary 'Check the source'
+                [void][Desktop]::SendMessage($source,12,0,'example/repo')
+                [void][Desktop]::SendMessage($revision,12,0,'main')
+                [void][Desktop]::Send($submit,245)
+                Wait-Text $summary 'Check the source'
+                if ([Desktop]::IsWindowEnabled([Desktop]::GetDlgItem($window,17))) {throw 'Invalid logs link'}
+                if ($Screenshot) { Save-ClientImage $window 'build-invalid' }
+                [void][Desktop]::Send($builds,245)
+                Wait-Text $summary $expected
                 [void][Desktop]::PostMessage($theme,256,13,0)
                 Wait-Text $theme 'Dark mode'
                 Wait-Ready $theme

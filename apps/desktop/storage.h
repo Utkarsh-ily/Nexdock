@@ -5,7 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <set>
-#include "server.h"
+#include "builds.h"
 
 namespace local {
 constexpr size_t maxProfiles = 64;
@@ -15,9 +15,10 @@ struct Settings {
     bool dark = true;
     Profiles profiles;
     sqlite3_int64 revision = 0;
+    std::wstring lastBuild;
 };
 
-enum class Action { Load, SaveProfiles, SaveTheme };
+enum class Action { Load, SaveProfiles, SaveTheme, SaveBuild };
 
 inline bool validProfiles(const Profiles &profiles) {
     if (profiles.size() > maxProfiles)
@@ -114,13 +115,19 @@ inline bool update(const std::filesystem::path &file, Action action, Settings &s
                   "INSERT INTO settings VALUES(1,1,NULL); PRAGMA user_version=1;"))
             return false;
     }
-    if (version < 0 || version > 2)
+    if (version < 0 || version > 3)
         return false;
     if (version < 2 && !exec("ALTER TABLE settings ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;"
                              "PRAGMA user_version=2;"))
         return false;
 
-    const auto sql = action == Action::Load ? "SELECT dark, server, revision FROM settings WHERE id=1"
+    if (version < 3 && !exec("ALTER TABLE settings ADD COLUMN build_id TEXT "
+                             "CHECK(length(build_id) BETWEEN 1 AND 20 AND build_id NOT GLOB '*[^0-9]*' "
+                             "AND substr(build_id,1,1)!='0'); PRAGMA user_version=3;"))
+        return false;
+
+    const auto sql = action == Action::Load ? "SELECT dark,server,revision,build_id FROM settings WHERE id=1"
+                     : action == Action::SaveBuild ? "UPDATE settings SET build_id=? WHERE id=1"
                      : action == Action::SaveProfiles
                          ? "UPDATE settings SET server=?,revision=revision+1 WHERE id=1 AND revision=?"
                          : "UPDATE settings SET dark=? WHERE id=1";
@@ -134,8 +141,21 @@ inline bool update(const std::filesystem::path &file, Action action, Settings &s
         settings.revision = sqlite3_column_int64(raw, 2);
         if (settings.revision < 0 || settings.revision == INT64_MAX)
             return false;
+        settings.lastBuild.clear();
+        if (sqlite3_column_type(raw, 3) != SQLITE_NULL) {
+            const auto id = static_cast<const wchar_t *>(sqlite3_column_text16(raw, 3));
+            if (!id)
+                return false;
+            settings.lastBuild.assign(id, sqlite3_column_bytes16(raw, 3) / sizeof(wchar_t));
+            if (!builds::validId(settings.lastBuild))
+                return false;
+        }
     } else {
-        if (action == Action::SaveTheme)
+        if (action == Action::SaveBuild) {
+            if (!builds::validId(settings.lastBuild) ||
+                sqlite3_bind_text16(raw, 1, settings.lastBuild.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK)
+                return false;
+        } else if (action == Action::SaveTheme)
             sqlite3_bind_int(raw, 1, settings.dark);
         else if (!protect(raw, settings.profiles) ||
                  sqlite3_bind_int64(raw, 2, settings.revision) != SQLITE_OK)
