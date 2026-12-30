@@ -17,6 +17,14 @@ jobs:
       - name: Check offline startup, profile persistence and keyboard controls
         shell: powershell
         run: .\tests\desktop.ps1
+      - name: Check SSH trust and access on loopback
+        shell: powershell
+        run: |
+          .\apps\desktop\build.ps1 -Loopback
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install asyncssh==2.25.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests\ssh.py
       - uses: actions/upload-artifact@v7
         with:
           name: Nexdock-windows-x64

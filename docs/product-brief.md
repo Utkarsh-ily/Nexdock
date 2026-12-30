@@ -4,7 +4,7 @@
 
 Nexdock is a standalone Windows application for deploying and managing applications on a developer's own VPS. The desktop app owns the local workspace. There is no Nexdock account, team service, central server or resident local web API.
 
-The user opens the executable, saves a server profile and chooses when to connect directly. Opening the app, changing preferences and saving a profile work offline. Windows user accounts provide the local boundary. Access to a remote server is a separate authorization decision.
+The user opens the executable, manages saved server profiles and chooses when to connect directly. Opening the app, changing preferences and saving a profile work offline. Windows user accounts provide the local boundary. Access to a remote server is a separate authorization decision.
 
 ### Desktop experience and resource use
 
@@ -81,7 +81,7 @@ A native Win32 window uses GDI+ for drawing and Windows controls for text and ke
 
 ### Local storage
 
-The Windows SQLite library maintains a versioned database under the current user's Local AppData folder. One settings row stores the theme and a protected server address. Windows Data Protection binds the address to the current Windows user. Nexdock does not import SSH keys or collect VPS passwords. Settings are accessible to the same signed-in Windows user, so a shared computer should use separate Windows profiles.
+The Windows SQLite library maintains a versioned database under the current user's Local AppData folder. One settings row stores the theme, a revision number for detecting conflicting profile edits and a protected list of up to 64 server addresses. Windows Data Protection binds the list to the current Windows user. Nexdock does not import SSH keys or collect VPS passwords. Settings are accessible to the same signed-in Windows user, so a shared computer should use separate Windows profiles.
 
 ### Server access
 
@@ -94,7 +94,7 @@ Run builds away from the desktop and its credentials. Treat source, Dockerfiles,
 ## 5. Repository structure
 
 - `apps/desktop/` contains the native window, local settings, direct connection check and build script.
-- `tests/` contains native unit and storage tests and a desktop smoke test.
+- `tests/` contains native unit and storage tests, desktop smoke tests and a disposable loopback SSH server for integration testing.
 - `.github/workflows/` builds and tests the standalone executable.
 - `docs/` contains decisions, the roadmap and performance measurements.
 
@@ -130,7 +130,7 @@ See the [roadmap](roadmap.md) for current acceptance tests. Local setup and reli
 
 ## 9. Data model candidates
 
-- **Settings** holds the local theme and protected connection profile.
+- **Settings** holds the local theme and protected connection profiles.
 - **Server** describes the target VPS and its last observed connection state.
 - **Project, Application:** grouping; deployment configuration and target
 - **RepositoryConnection:** provider and repository metadata

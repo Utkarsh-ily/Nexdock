@@ -4,19 +4,52 @@
 #include <winsqlite/winsqlite3.h>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include "server.h"
 
 namespace local {
+constexpr size_t maxProfiles = 64;
+using Profiles = std::vector<std::wstring>;
+
 struct Settings {
     bool dark = true;
-    std::wstring server;
+    Profiles profiles;
+    sqlite3_int64 revision = 0;
 };
 
-enum class Action { Load, SaveServer, SaveTheme };
+enum class Action { Load, SaveProfiles, SaveTheme };
 
-// Protect the saved address and login name for the current Windows user.
+inline bool validProfiles(const Profiles &profiles) {
+    if (profiles.size() > maxProfiles)
+        return false;
+    std::set<std::wstring> unique;
+    for (const auto &address : profiles) {
+        auto server = parseServer(address);
+        if (!server)
+            return false;
+        for (auto &c : server->host)
+            if (c >= L'A' && c <= L'Z')
+                c += L'a' - L'A';
+        if (!unique.insert(server->user + L"@" + server->host + L":" + server->port).second)
+            return false;
+    }
+    return true;
+}
+
+// Protect the saved addresses and login names for the current Windows user.
 // Private keys and passwords never enter Nexdock.
-inline bool protect(sqlite3_stmt *statement, const std::wstring &value) {
+// Neither usernames nor hostnames can contain a newline. A v1 address is a one-item list.
+inline bool protect(sqlite3_stmt *statement, const Profiles &profiles) {
+    if (profiles.empty())
+        return sqlite3_bind_null(statement, 1) == SQLITE_OK;
+    if (!validProfiles(profiles))
+        return false;
+    std::wstring value;
+    for (const auto &address : profiles) {
+        if (!value.empty())
+            value += L'\n';
+        value += address;
+    }
     DATA_BLOB input{DWORD(value.size() * sizeof(wchar_t)), (BYTE *)value.data()}, output{};
     if (!CryptProtectData(&input, L"Nexdock", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
                           &output))
@@ -26,28 +59,37 @@ inline bool protect(sqlite3_stmt *statement, const std::wstring &value) {
     return rc == SQLITE_OK;
 }
 
-inline bool unprotect(sqlite3_stmt *statement, std::wstring &value) {
-    if (sqlite3_column_type(statement, 1) == SQLITE_NULL) {
-        value.clear();
+inline bool unprotect(sqlite3_stmt *statement, Profiles &profiles) {
+    profiles.clear();
+    if (sqlite3_column_type(statement, 1) == SQLITE_NULL)
         return true;
-    }
+    if (sqlite3_column_type(statement, 1) != SQLITE_BLOB)
+        return false;
     const int count = sqlite3_column_bytes(statement, 1);
-    if (count <= 0 || count > 4096)
+    if (count <= 0 || count > 49152)
         return false;
     DATA_BLOB input{DWORD(count), (BYTE *)sqlite3_column_blob(statement, 1)}, output{};
     if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output))
         return false;
-    value.clear();
+    std::wstring value;
     if (output.cbData && output.cbData % sizeof(wchar_t) == 0)
         value.assign(reinterpret_cast<const wchar_t *>(output.pbData), output.cbData / sizeof(wchar_t));
     SecureZeroMemory(output.pbData, output.cbData);
     LocalFree(output.pbData);
-    return parseServer(value).has_value();
+    size_t start = 0;
+    for (;;) {
+        auto end = value.find(L'\n', start);
+        auto address = value.substr(start, end - start);
+        if (profiles.size() == maxProfiles)
+            return false;
+        profiles.push_back(address);
+        if (end == std::wstring::npos)
+            return validProfiles(profiles);
+        start = end + 1;
+    }
 }
 
 inline bool update(const std::filesystem::path &file, Action action, Settings &settings) {
-    if (action == Action::SaveServer && !parseServer(settings.server))
-        return false;
     sqlite3 *handle = nullptr;
     const int rc = sqlite3_open16(file.c_str(), &handle);
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(handle, sqlite3_close);
@@ -71,29 +113,42 @@ inline bool update(const std::filesystem::path &file, Action action, Settings &s
                   "dark INTEGER NOT NULL CHECK(dark IN(0,1)), server BLOB);"
                   "INSERT INTO settings VALUES(1,1,NULL); PRAGMA user_version=1;"))
             return false;
-    } else if (version != 1)
+    }
+    if (version < 0 || version > 2)
+        return false;
+    if (version < 2 && !exec("ALTER TABLE settings ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;"
+                             "PRAGMA user_version=2;"))
         return false;
 
-    const auto sql = action == Action::Load         ? "SELECT dark, server FROM settings WHERE id=1"
-                     : action == Action::SaveServer ? "UPDATE settings SET server=? WHERE id=1"
-                                                    : "UPDATE settings SET dark=? WHERE id=1";
+    const auto sql = action == Action::Load ? "SELECT dark, server, revision FROM settings WHERE id=1"
+                     : action == Action::SaveProfiles
+                         ? "UPDATE settings SET server=?,revision=revision+1 WHERE id=1 AND revision=?"
+                         : "UPDATE settings SET dark=? WHERE id=1";
     if (sqlite3_prepare_v2(handle, sql, -1, &raw, nullptr) != SQLITE_OK)
         return false;
     std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement(raw, sqlite3_finalize);
     if (action == Action::Load) {
-        if (sqlite3_step(raw) != SQLITE_ROW || !unprotect(raw, settings.server))
+        if (sqlite3_step(raw) != SQLITE_ROW || !unprotect(raw, settings.profiles))
             return false;
         settings.dark = sqlite3_column_int(raw, 0) != 0;
+        settings.revision = sqlite3_column_int64(raw, 2);
+        if (settings.revision < 0 || settings.revision == INT64_MAX)
+            return false;
     } else {
         if (action == Action::SaveTheme)
             sqlite3_bind_int(raw, 1, settings.dark);
-        else if (!protect(raw, settings.server))
+        else if (!protect(raw, settings.profiles) ||
+                 sqlite3_bind_int64(raw, 2, settings.revision) != SQLITE_OK)
             return false;
         if (sqlite3_step(raw) != SQLITE_DONE || sqlite3_changes(handle) != 1)
             return false;
     }
     statement.reset();
-    return exec("COMMIT");
+    if (!exec("COMMIT"))
+        return false;
+    if (action == Action::SaveProfiles)
+        ++settings.revision;
+    return true;
 }
 
 inline bool sync(Action action, Settings &settings) {

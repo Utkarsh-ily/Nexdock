@@ -1,4 +1,5 @@
-param([switch]$Benchmark,[switch]$LaunchOnly,[switch]$Screenshot)
+param([switch]$Benchmark,[switch]$LaunchOnly,[switch]$Screenshot,
+      [string]$Fixture,[ValidateRange(1,65535)][int]$Port,[switch]$ExpectAccess)
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\.."
 Add-Type -AssemblyName System.Drawing
@@ -28,12 +29,13 @@ public static class Desktop {
     }
     [DllImport("psapi")] static extern bool GetProcessMemoryInfo(IntPtr h, [Out] ulong[] info, int size);
     [DllImport("kernel32")] static extern bool GetProcessIoCounters(IntPtr h, [Out] ulong[] info);
-    public static double PrivateMiB(IntPtr h) {
+    public static double[] MemoryMiB(IntPtr h) {
         // x64 PROCESS_MEMORY_COUNTERS_EX2, PrivateWorkingSetSize at offset 80.
         var counters = new ulong[12];
-        if (!GetProcessMemoryInfo(h,counters,96) || counters[10]==0)
+        if (!GetProcessMemoryInfo(h,counters,96) || (uint)counters[0]!=96 || counters[10]>counters[2])
             throw new Exception("Private working set unavailable");
-        return counters[10]/1048576.0;
+        // Windows can trim all private pages. Include total resident pages for context.
+        return new double[] { counters[10]/1048576.0, counters[2]/1048576.0 };
     }
     public static ulong TransferBytes(IntPtr h) {
         var counters = new ulong[6];
@@ -66,11 +68,14 @@ function Measure-Idle($App, $Mode) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $samples = foreach ($i in 1..60) {
         Start-Sleep -Milliseconds ([Math]::Max(0, [int]($i*1000-$clock.ElapsedMilliseconds)))
-        [Desktop]::PrivateMiB($App.Handle)
+        $memory = [Desktop]::MemoryMiB($App.Handle)
+        [PSCustomObject]@{ PrivateMiB=$memory[0]; TotalMiB=$memory[1] }
     }
     $App.Refresh()
     $cpu = ($App.TotalProcessorTime-$time).TotalSeconds * 100 / $clock.Elapsed.TotalSeconds / [Environment]::ProcessorCount
-    $samples = $samples | Sort-Object
+    $total = $samples.TotalMiB | Sort-Object
+    $samples = $samples.PrivateMiB | Sort-Object
+    "$Mode total working set median {0:F3} MiB peak {1:F3} MiB" -f (($total[29]+$total[30])/2),$total[-1]
     "$Mode CPU {0:F4}% median {1:F3} MiB peak {2:F3} MiB read/write {3} bytes" -f $cpu,(($samples[29]+$samples[30])/2),$samples[-1],([Desktop]::TransferBytes($App.Handle)-$io)
 }
 
@@ -80,7 +85,7 @@ function Wait-Text($Control, $Expected) {
         $text = [Desktop]::Send($Control,13)
         if ($text.StartsWith($Expected)) {return}
         Start-Sleep -Milliseconds 5
-    } while ($clock.ElapsedMilliseconds -lt 5000)
+    } while ($clock.ElapsedMilliseconds -lt 13000)
     throw "Expected $Expected but read $text"
 }
 
@@ -92,11 +97,24 @@ function Wait-Saved($Theme) {
     }
 }
 
+function Assert-Protected {
+    $database = [IO.File]::ReadAllBytes("$root\Nexdock\workspace.sqlite3")
+    $pattern = 'example\.invalid|second\.invalid|127\.0\.0\.1'
+    if ([Text.Encoding]::Unicode.GetString($database) -match $pattern -or
+        [Text.Encoding]::Unicode.GetString($database,1,$database.Length-1) -match $pattern -or
+        [Text.Encoding]::ASCII.GetString($database) -match $pattern) { throw 'Plaintext address found' }
+}
+
 $root = Join-Path $env:TEMP ('nexdock-test-'+[guid]::NewGuid().ToString('N'))
 $start = [Diagnostics.ProcessStartInfo]::new("$PWD\dist\Nexdock.exe")
 $start.UseShellExecute = $false
 $start.EnvironmentVariables['LOCALAPPDATA'] = $root
-$repeats = if ($Benchmark) {5} else {2}
+if ($Fixture) {
+    if (!$Port) { throw 'Missing fixture port' }
+    $start.FileName = "$PWD\dist\LoopbackTests.exe"
+    $start.WorkingDirectory = $Fixture
+}
+$repeats = if ($Fixture) {1} elseif ($Benchmark) {5} else {2}
 foreach ($run in 1..$repeats) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $app = [Diagnostics.Process]::Start($start)
@@ -117,11 +135,63 @@ foreach ($run in 1..$repeats) {
         $expected = if ($Benchmark -or $run -eq 1) {'Add your first server'} else {'Server saved'}
         Wait-Text $summary $expected
         $ready = $timer.Elapsed.TotalMilliseconds
+        if ($Fixture) {
+            # Exercise the selected second profile. The test build refuses any other destination.
+            [void][Desktop]::SendMessage($address,12,0,'alice@example.invalid')
+            [void][Desktop]::Send($save,245)
+            Wait-Text $summary 'Server saved'
+            [void][Desktop]::Send([Desktop]::GetDlgItem($window,8),245)
+            Wait-Text $summary 'Add a server'
+            [void][Desktop]::SendMessage($address,12,0,"tester@127.0.0.1:$Port")
+            [void][Desktop]::Send($save,245)
+            Wait-Text $summary 'Server saved'
+            [void][Desktop]::Send($test,245)
+            $result = if ($ExpectAccess) {'Connection verified'} else {'Could not connect'}
+            Wait-Text $summary $result
+            continue
+        }
         if ($run -eq 2 -and !$Benchmark) {
             Wait-Text $theme 'Dark mode'
             Wait-Text $address 'alice@example.invalid:2222'
             if (![Desktop]::IsWindowEnabled($test)) { throw 'Saved profile cannot be tested' }
             if ($Screenshot) { Save-ClientImage $window 'saved' }
+            $picker = [Desktop]::GetDlgItem($window,7)
+            $new = [Desktop]::GetDlgItem($window,8)
+            $remove = [Desktop]::GetDlgItem($window,9)
+            [void][Desktop]::Send($new,245)
+            Wait-Text $summary 'Add a server'
+            [void][Desktop]::SendMessage($address,12,0,'alice@EXAMPLE.invalid:02222')
+            [void][Desktop]::Send($save,245)
+            Wait-Text $summary 'Already saved'
+            if ([Desktop]::IsWindowEnabled($test)) { throw 'Unsaved profile can connect' }
+            [void][Desktop]::SendMessage($address,12,0,'bob@second.invalid')
+            [void][Desktop]::Send($save,245)
+            Wait-Text $summary 'Server saved'
+            if (![Desktop]::IsWindowEnabled($picker)) { throw 'Cannot select profiles' }
+            Assert-Protected
+            if ($Screenshot) { Save-ClientImage $window 'profiles' }
+            [void][Desktop]::SendMessage($picker,334,0,$null) # CB_SETCURSEL
+            [void][Desktop]::SendMessage($window,273,65543,$null) # CBN_SELCHANGE
+            Wait-Text $address 'alice@example.invalid:2222'
+            [void][Desktop]::SendMessage($address,12,0,'alice@edited.invalid')
+            [void][Desktop]::Send($save,245)
+            Wait-Text $summary 'Server saved'
+            Wait-Text $address 'alice@edited.invalid'
+            [void][Desktop]::Send($remove,245)
+            Wait-Text $summary 'Remove this profile?'
+            if ($Screenshot) { Save-ClientImage $window 'confirm' }
+            [void][Desktop]::Send($remove,245)
+            Wait-Text $summary 'Server saved'
+            Wait-Text $address 'alice@edited.invalid'
+            [void][Desktop]::Send($remove,245)
+            [void][Desktop]::Send($new,245)
+            Wait-Text $summary 'Server saved'
+            Wait-Text $address 'bob@second.invalid'
+            [void][Desktop]::Send($remove,245)
+            [void][Desktop]::Send($new,245)
+            $expected = 'Add your first server'
+            Wait-Text $summary $expected
+            if ([Desktop]::IsWindowEnabled($test)) { throw 'Removed profile can connect' }
         } else {
             if ([Desktop]::IsWindowEnabled($test)) { throw 'Empty profile must not connect' }
             if ($Screenshot) { Save-ClientImage $window 'dark' }
@@ -141,7 +211,7 @@ foreach ($run in 1..$repeats) {
                 Wait-Text $theme 'Dark mode'
                 Wait-Saved $theme
                 Wait-Text $summary $expected
-                [void][Desktop]::SetWindowPos($window,[IntPtr]::Zero,0,0,720,550,6)
+                [void][Desktop]::SetWindowPos($window,[IntPtr]::Zero,0,0,720,615,6)
                 if ($Screenshot) { Save-ClientImage $window 'compact' }
                 [void][Desktop]::SendMessage($address,12,0,'missing-host')
                 [void][Desktop]::Send($save,245)
@@ -165,7 +235,5 @@ foreach ($run in 1..$repeats) {
         $app.Dispose()
     }
 }
-$database = [IO.File]::ReadAllBytes("$root\Nexdock\workspace.sqlite3")
-if ([Text.Encoding]::Unicode.GetString($database).Contains('example.invalid') -or
-    [Text.Encoding]::ASCII.GetString($database).Contains('example.invalid')) { throw 'Plaintext address found' }
+Assert-Protected
 'Local desktop checks passed.'

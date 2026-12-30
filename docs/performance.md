@@ -1,5 +1,27 @@
 # Windows release measurements
 
+## Milestone 3 — Multiple profiles and direct SSH checks
+
+Measured on 2026-12-30 from the working tree based on `f7deb1c`. The Windows 11 x64 machine, power plan, toolchain and [test procedure](#reproduce) match milestone 2. The unsigned standalone executable is 193,536 bytes (189 KiB), an increase of 9.5 KiB. Its SHA-256 is `FBA70E3D7AD8D1AC5B61C32A7CD8A4EB1EAEB6161920812DE79C344CD3EB57D6`. Python and AsyncSSH are only used for the integration test.
+
+| Five repeat launches | Responsive window, median / slowest | Local data loaded, median / slowest | Theme switch, median / slowest |
+|---|---:|---:|---:|
+| Milestone 3, first run | 172.6 / 193.1 ms | 215.8 / 229.5 ms | 138.4 / 188.3 ms |
+| Milestone 2, comparison run | 104.1 / 285.7 ms | 152.2 / 413.3 ms | 140.4 / 312.8 ms |
+| Milestone 3, comparison run | 93.9 / 112.3 ms | 137.9 / 146.5 ms | 128.0 / 149.4 ms |
+| Milestone 3, full benchmark rerun | 152.8 / 213.2 ms | 184.3 / 257.6 ms | 132.0 / 167.0 ms |
+
+The first sample was slower than the historical baseline. Running the two builds back to back with `-Benchmark -LaunchOnly` did not reproduce that slowdown. The full rerun was slower again. These results vary too much to establish a speed improvement. The workload was an empty workspace on a shared desktop. First launch after reboot, a full profile list and active metrics streaming were not measured.
+
+| Idle, 60 samples per state | Visible | Minimized |
+|---|---:|---:|
+| Average CPU, percentage of machine capacity | 0.0000% | 0.0000% |
+| Total working set, median / peak | 14.365 / 16.199 MiB | 1.109 / 3.570 MiB |
+| Private working set, median / peak | 0.844 / 1.199 MiB | 0.129 / 0.465 MiB |
+| Process read and write bytes | 0 | 0 |
+
+The first run stopped during minimized sampling with “Private working set unavailable” when the harness rejected a zero reading. The updated harness checks the Windows counter structure size and the private count against total resident bytes. The table uses the complete rerun. Windows can trim pages when memory is tight. Zero CPU means no change detectable with the process counters. Read and write totals cover the desktop process, with no separate disk or network trace. The SSH tests ran separately in other processes during part of sampling. No real server was used.
+
 ## Milestone 2 — Standalone workspace
 
 Measured on 2026-12-30 from a clean copy of the pending source based on `3d5b275`. The native x64 build uses the Windows SQLite and data protection libraries. The unsigned executable is 183,808 bytes (179.5 KiB), up 7.5 KiB from milestone 1. SHA-256 of the measured binary is `47086A064971DD8E4EC037DE854D786D6FE3D797E93A1BECB186BA606F7497A6`.

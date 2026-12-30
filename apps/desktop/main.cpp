@@ -9,7 +9,8 @@
 
 namespace {
 constexpr UINT resultMessage = WM_APP + 1;
-HWND save, theme, summary, address, test;
+HWND save, theme, summary, address, test, picker, add, removeProfile;
+size_t selected = 0;
 HFONT inputFont;
 HBRUSH inputBrush;
 BOOL darkMode = TRUE;
@@ -36,6 +37,20 @@ void applyTheme(HWND window, bool dark) {
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
+bool hasSelection() { return selected < saved.profiles.size(); }
+
+Status selectionStatus() {
+    if (hasSelection())
+        return Status::Saved;
+    return saved.profiles.empty() ? Status::Empty : Status::NewProfile;
+}
+
+void selectProfile(size_t index) {
+    selected = index;
+    SendMessage(picker, CB_SETCURSEL, index, 0);
+    SetWindowText(address, hasSelection() ? saved.profiles[index].c_str() : L"");
+}
+
 void show(HWND window, Status next) {
     state = next;
     bool busy = worker.joinable();
@@ -43,12 +58,29 @@ void show(HWND window, Status next) {
     const auto info = ui::describe(state);
     SetWindowText(summary, (std::wstring(info.title) + L". " + info.hint).c_str());
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, summary, OBJID_CLIENT, CHILDID_SELF);
-    SetWindowText(save, retry ? L"Retry" : L"Save");
-    SetWindowText(test, state == Status::Checking ? L"Checking..." : L"Test connection");
-    EnableWindow(save, !busy && (retry || state == Status::Editing || state == Status::Invalid));
-    EnableWindow(address, !busy && !retry);
-    EnableWindow(theme, !busy && !retry);
-    EnableWindow(test, !busy && !retry && !saved.server.empty() && input() == saved.server);
+    const bool confirm = state == Status::ConfirmRemove;
+    const bool editing = state == Status::Editing || state == Status::Invalid || state == Status::Duplicate;
+    const bool cancel = editing || state == Status::NewProfile;
+    const bool ready = !busy && !retry;
+    ShowWindow(picker, hasSelection() && saved.profiles.size() > 1 ? SW_SHOWNA : SW_HIDE);
+    auto caption = [](HWND button, const wchar_t *value) {
+        wchar_t text[32]{};
+        GetWindowText(button, text, 32);
+        if (wcscmp(text, value))
+            SetWindowText(button, value);
+    };
+    caption(save, retry ? L"Reload" : L"Save");
+    caption(test, state == Status::Checking ? L"Checking..." : L"Test connection");
+    caption(add, confirm ? L"Confirm" : cancel ? L"Cancel" : L"New");
+    caption(removeProfile, confirm ? L"Cancel" : L"Remove");
+    EnableWindow(save, !busy && (retry || editing));
+    EnableWindow(address, ready && !confirm);
+    EnableWindow(theme, ready && !confirm);
+    EnableWindow(picker, ready && !confirm && !cancel && saved.profiles.size() > 1);
+    EnableWindow(add, ready && (confirm || cancel ||
+                                (hasSelection() && saved.profiles.size() < local::maxProfiles)));
+    EnableWindow(removeProfile, ready && hasSelection() && !editing);
+    EnableWindow(test, ready && hasSelection() && !editing && !confirm);
     InvalidateRect(window, nullptr, FALSE);
 }
 
@@ -63,23 +95,36 @@ void run(HWND window, local::Action action, bool connect = false) {
     if (worker.joinable())
         return;
     pending = {action, saved, state};
-    if (action == local::Action::SaveServer) {
-        pending.settings.server = input();
-        if (!parseServer(pending.settings.server)) {
-            show(window, Status::Invalid);
-            return;
+    if (action == local::Action::SaveProfiles) {
+        auto &profiles = pending.settings.profiles;
+        if (state == Status::ConfirmRemove)
+            profiles.erase(profiles.begin() + selected);
+        else {
+            auto value = input();
+            if (!parseServer(value)) {
+                show(window, Status::Invalid);
+                return;
+            }
+            if (hasSelection())
+                profiles[selected] = value;
+            else
+                profiles.push_back(value);
+            if (!local::validProfiles(profiles)) {
+                show(window, Status::Duplicate);
+                return;
+            }
         }
     }
     if (action == local::Action::SaveTheme)
         pending.settings.dark = !saved.dark;
-    worker = std::thread([window, connect] {
+    worker = std::thread([window, connect, index = selected] {
         auto &s = pending.settings;
         if (connect)
-            pending.result = checkServer(s.server);
+            pending.result = checkServer(s.profiles[index]);
         else if (!local::sync(pending.action, s))
             pending.result = Status::StorageError;
         else if (pending.action != local::Action::SaveTheme)
-            pending.result = s.server.empty() ? Status::Empty : Status::Saved;
+            pending.result = s.profiles.empty() ? Status::Empty : Status::Saved;
         PostMessage(window, resultMessage, 0, 0);
     });
     if (action == local::Action::SaveTheme) {
@@ -100,15 +145,19 @@ void layout(HWND window, int width, int height) {
         MoveWindow(control, int(x * d), int(top * d), int(size * d), int(h * d), TRUE);
     };
     place(theme, width / d - 146, 13, 117, 44);
-    place(address, left + 33, y + 300, w - 326, 24);
-    place(save, left + w - 271, y + 286, 94, 50);
-    place(test, left + w - 172, y + 286, 153, 50);
+    place(picker, left + 22, y + 262, w - 303, 240);
+    place(add, left + w - 271, y + 252, 94, 50);
+    place(removeProfile, left + w - 172, y + 252, 153, 50);
+    place(address, left + 33, y + 360, w - 326, 24);
+    place(save, left + w - 271, y + 346, 94, 50);
+    place(test, left + w - 172, y + 346, 153, 50);
     LOGFONT lf{};
     if (!inputFont || !GetObject(inputFont, sizeof lf, &lf) || lf.lfHeight != -int(17 * d)) {
         auto font = CreateFont(-int(17 * d), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
                                L"Segoe UI");
         SendMessage(address, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        SendMessage(picker, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         DeleteObject(inputFont);
         inputFont = font;
     }
@@ -128,7 +177,8 @@ void paint(HWND window, HDC target) {
         g.ScaleTransform(dpi, dpi);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
-        ui::dashboard(g, r.right / dpi, r.bottom / dpi, state, GetFocus() == address);
+        ui::dashboard(g, r.right / dpi, r.bottom / dpi, state, GetFocus() == address, saved.profiles.size(),
+                      hasSelection());
     }
     BitBlt(target, 0, 0, r.right, r.bottom, buffer, 0, 0, SRCCOPY);
     SelectObject(buffer, previous);
@@ -146,6 +196,11 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         theme = button(L"Light mode", 2);
         summary = CreateWindow(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 0, 0, window,
                                reinterpret_cast<HMENU>(3), nullptr, nullptr);
+        picker = CreateWindow(L"COMBOBOX", L"",
+                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, 0, 0,
+                              0, window, reinterpret_cast<HMENU>(7), nullptr, nullptr);
+        add = button(L"New", 8);
+        removeProfile = button(L"Remove", 9);
         CreateWindow(L"STATIC", L"SSH address", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 0, 0, window,
                      reinterpret_cast<HMENU>(6), nullptr, nullptr);
         address = CreateWindow(L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0,
@@ -159,7 +214,7 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_GETMINMAXINFO: {
         auto size = reinterpret_cast<MINMAXINFO *>(l);
-        size->ptMinTrackSize = {LONG(720 * scale(window)), LONG(550 * scale(window))};
+        size->ptMinTrackSize = {LONG(720 * scale(window)), LONG(615 * scale(window))};
         return 0;
     }
     case WM_DPICHANGED: {
@@ -173,6 +228,7 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
             layout(window, LOWORD(l), HIWORD(l));
         InvalidateRect(window, nullptr, FALSE);
         return 0;
+    case WM_CTLCOLORLISTBOX:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: {
         auto dc = reinterpret_cast<HDC>(w);
@@ -183,22 +239,40 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
     case WM_COMMAND:
         if (LOWORD(w) == 4) {
             if (HIWORD(w) == EN_CHANGE && IsWindowEnabled(address)) {
-                auto next = input() != saved.server ? Status::Editing
-                            : saved.server.empty()  ? Status::Empty
-                                                    : Status::Saved;
+                auto value = input();
+                bool changed = hasSelection() ? value != saved.profiles[selected] : !value.empty();
+                auto next = changed ? Status::Editing : selectionStatus();
                 if (state != next)
                     show(window, next);
             }
             if (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS)
                 InvalidateRect(window, nullptr, FALSE);
+        } else if (LOWORD(w) == 7 && HIWORD(w) == CBN_SELCHANGE && IsWindowEnabled(picker)) {
+            auto index = size_t(SendMessage(picker, CB_GETCURSEL, 0, 0));
+            if (index < saved.profiles.size()) {
+                selectProfile(index);
+                show(window, Status::Saved);
+            }
         } else if (!worker.joinable() && HIWORD(w) == BN_CLICKED) {
             if (LOWORD(w) == 1 && IsWindowEnabled(save))
                 run(window,
-                    state == Status::StorageError ? local::Action::Load : local::Action::SaveServer);
+                    state == Status::StorageError ? local::Action::Load : local::Action::SaveProfiles);
             if (LOWORD(w) == 2 && IsWindowEnabled(theme))
                 run(window, local::Action::SaveTheme);
             if (LOWORD(w) == 5 && IsWindowEnabled(test))
                 run(window, local::Action::Load, true);
+            if (LOWORD(w) == 8 && IsWindowEnabled(add)) {
+                if (state == Status::ConfirmRemove)
+                    run(window, local::Action::SaveProfiles);
+                else {
+                    const bool adding = hasSelection() && input() == saved.profiles[selected];
+                    selectProfile(adding ? saved.profiles.size() : hasSelection() ? selected : 0);
+                    show(window, selectionStatus());
+                    SetFocus(address);
+                }
+            }
+            if (LOWORD(w) == 9 && IsWindowEnabled(removeProfile))
+                show(window, state == Status::ConfirmRemove ? Status::Saved : Status::ConfirmRemove);
         }
         return 0;
     case resultMessage:
@@ -210,10 +284,15 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         if (pending.result != Status::StorageError) {
-            saved = pending.settings;
-            if (pending.action == local::Action::Load &&
-                (pending.result == Status::Empty || pending.result == Status::Saved))
-                SetWindowText(address, saved.server.c_str());
+            saved = std::move(pending.settings);
+            if (pending.action != local::Action::SaveTheme &&
+                (pending.result == Status::Empty || pending.result == Status::Saved)) {
+                SendMessage(picker, CB_RESETCONTENT, 0, 0);
+                for (const auto &value : saved.profiles)
+                    SendMessage(picker, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(value.c_str()));
+
+                selectProfile(hasSelection() ? selected : 0);
+            }
         }
         if (bool(darkMode) != saved.dark)
             applyTheme(window, saved.dark);
@@ -264,7 +343,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
     RegisterClass(&wc);
     const int dpi = GetDpiForSystem();
     HWND window = CreateWindow(wc.lpszClassName, L"Nexdock", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                               CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(828, dpi, 96), MulDiv(552, dpi, 96),
+                               CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(828, dpi, 96), MulDiv(630, dpi, 96),
                                nullptr, nullptr, instance, nullptr);
     if (!window)
         return 1;
@@ -275,7 +354,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
             SetFocus(GetNextDlgTabItem(window, GetFocus(), GetKeyState(VK_SHIFT) < 0));
             continue;
         }
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && msg.hwnd != window) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && msg.hwnd != window &&
+            msg.hwnd != picker) {
             SendMessage(msg.hwnd == address ? save : msg.hwnd, BM_CLICK, 0, 0);
             continue;
         }

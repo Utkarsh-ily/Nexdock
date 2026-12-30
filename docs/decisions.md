@@ -29,4 +29,4 @@ Accepted decisions guide implementation. Proposed choices remain open for discus
 
 The standalone build replaces the milestone 1 API and PostgreSQL prototype. Its database contained an empty application schema. No data migration or removal of existing PostgreSQL volumes is required.
 
-The first implementation uses the Windows OpenSSH client for a bounded access check. Windows manages the keys. The app only stores a DPAPI-protected connection address and the user's preferred theme in SQLite. It does not expose an API or persist an authenticated session.
+The first implementation uses the Windows OpenSSH client for a bounded access check. Windows manages the keys. The app only stores a list of DPAPI-protected connection addresses and the user's preferred theme in SQLite. It does not expose an API or persist an authenticated session.

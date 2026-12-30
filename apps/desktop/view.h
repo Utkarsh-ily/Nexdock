@@ -25,6 +25,14 @@ inline Message describe(Status state) {
         return {L"Add your first server", L"Save a server address on this PC to get started."};
     case Status::Saved:
         return {L"Server saved", L"Test access with your Windows SSH agent when you're ready."};
+    case Status::NewProfile:
+        return {L"Add a server", L"Enter the SSH address below to save another profile."};
+    case Status::Duplicate:
+        return {L"Already saved", L"This username, host and port are already in your list."};
+    case Status::ConfirmRemove:
+        return {
+            L"Remove this profile?",
+            L"Confirm to forget the selected address on this PC. Your server and SSH keys stay unchanged."};
     case Status::Editing:
         return {L"Unsaved changes", L"Save the address before testing the connection."};
     case Status::Invalid:
@@ -42,7 +50,8 @@ inline Message describe(Status state) {
         return {L"OpenSSH unavailable",
                 L"Enable OpenSSH Client in Windows Optional Features, then try again."};
     case Status::StorageError:
-        return {L"Storage unavailable", L"Check access to the Nexdock folder in Local AppData and retry."};
+        return {L"Storage unavailable",
+                L"Check folder access or changes in another window. Reload discards unsaved edits."};
     default:
         return {L"Opening workspace", L"Loading your local settings."};
     }
@@ -100,12 +109,14 @@ inline void stack(Graphics &g, float x, float y, Color color) {
 }
 
 inline float contentLeft(float width) { return (std::max)(32.f, (width - 900.f) / 2); }
-inline float contentTop(float height) { return 96 + (std::min)((height - 500) * 0.32f, 84.f); }
+inline float contentTop(float height) { return 96 + (std::min)((height - 570) * 0.32f, 84.f); }
 
-inline void dashboard(Graphics &g, float width, float height, Status state, bool focused) {
+inline void dashboard(Graphics &g, float width, float height, Status state, bool focused, size_t count,
+                      bool selected) {
     const auto &c = colors;
     const auto content = describe(state);
     const bool warning = state == Status::StorageError || state == Status::Invalid ||
+                         state == Status::Duplicate || state == Status::ConfirmRemove ||
                          state == Status::Failed || state == Status::Missing;
     const Color tone = warning ? c.warning : c.accent;
     g.Clear(c.background);
@@ -127,14 +138,20 @@ inline void dashboard(Graphics &g, float width, float height, Status state, bool
     stack(g, left + w - 116, y + 105, tone);
     g.Restore(clip);
 
-    label(g, L"Server profile", {left, y + 196, 245, 32}, c.text, 18, true);
+    label(g, L"Server profiles", {left, y + 196, 245, 32}, c.text, 18, true);
     label(g, L"SSH  /  Key authentication", {left + w - 268, y + 196, 268, 32}, c.muted, 14, false,
           StringAlignmentFar);
-    panel(g, {left, y + 240, w, 128}, c.panel, c.line);
-    label(g, L"SSH address", {left + 22, y + 250, 160, 32}, c.text, 14, true);
-    label(g, L"user@host  or  user@host:port", {left + 148, y + 250, 290, 32}, c.muted, 14);
-    panel(g, {left + 22, y + 289, w - 303, 44}, c.background, focused ? c.accent : c.line, 7);
-    label(g, L"Port 22 by default. Saving makes no network request.", {left + 22, y + 334, w - 44, 30},
+    panel(g, {left, y + 240, w, 188}, c.panel, c.line);
+    if (count < 2 || !selected)
+        label(g,
+              selected ? L"1 saved profile"
+              : count  ? L"New profile"
+                       : L"No profiles saved yet",
+              {left + 22, y + 252, w - 303, 50}, c.muted, 16);
+    label(g, L"SSH address", {left + 22, y + 310, 160, 32}, c.text, 14, true);
+    label(g, L"user@host  or  user@host:port", {left + 148, y + 310, 290, 32}, c.muted, 14);
+    panel(g, {left + 22, y + 349, w - 303, 44}, c.background, focused ? c.accent : c.line, 7);
+    label(g, L"Port 22 by default. Saving makes no network request.", {left + 22, y + 394, w - 44, 30},
           c.muted, 13);
 }
 
@@ -146,7 +163,7 @@ inline void button(const DRAWITEMSTRUCT &item, float scale) {
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
     g.Clear(item.CtlID == 2 ? c.background : c.panel);
     float w = item.rcItem.right / scale, h = item.rcItem.bottom / scale;
-    bool primary = item.CtlID != 2 && !(item.itemState & ODS_DISABLED);
+    bool primary = (item.CtlID == 1 || item.CtlID == 5) && !(item.itemState & ODS_DISABLED);
     Color fill = primary ? c.accent : c.panel;
     if (item.itemState & ODS_SELECTED)
         fill = c.muted;

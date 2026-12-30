@@ -44,6 +44,9 @@ enum class Status {
     Saved,
     Editing,
     Invalid,
+    NewProfile,
+    Duplicate,
+    ConfirmRemove,
     Saving,
     Checking,
     Verified,
@@ -65,7 +68,15 @@ inline std::vector<std::wstring> sshArguments(const Server &s) {
             L"-oClearAllForwardings=yes",
             L"-oUpdateHostKeys=no",
             L"-oPreferredAuthentications=publickey",
+#ifdef NEXDOCK_LOOPBACK_TEST
+            L"-oIdentityAgent=none",
+            L"-oIdentitiesOnly=yes",
+            L"-oIdentityFile=client",
+            L"-oUserKnownHostsFile=known_hosts",
+            L"-oGlobalKnownHostsFile=none",
+#else
             L"-oIdentityFile=none",
+#endif
             L"-p",
             s.port,
             L"-l",
@@ -80,6 +91,13 @@ inline Status runCheck(const Server &server, const std::wstring &exe) {
     if (!length || length >= MAX_PATH)
         return Status::Missing;
 
+    const wchar_t *directory = system;
+#ifdef NEXDOCK_LOOPBACK_TEST
+    if (server.host != L"127.0.0.1" || server.user != L"tester")
+        return Status::Invalid;
+    directory = nullptr; // Inherit the isolated fixture directory.
+#endif
+
     // CreateProcess accepts one command line. Every argument is a fixed or validated single token.
     std::wstring line;
     for (const auto &arg : sshArguments(server)) {
@@ -89,8 +107,8 @@ inline Status runCheck(const Server &server, const std::wstring &exe) {
     }
     STARTUPINFO si{sizeof(si)};
     PROCESS_INFORMATION process{};
-    if (!CreateProcess(exe.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, system,
-                       &si, &process))
+    if (!CreateProcess(exe.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                       directory, &si, &process))
         return Status::Missing;
     CloseHandle(process.hThread);
     DWORD code = 1;
