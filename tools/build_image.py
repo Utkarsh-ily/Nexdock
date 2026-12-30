@@ -71,6 +71,30 @@ def check_archive(stream):
     return check_recipe(recipe)
 
 
+def report_progress(log):
+    # Renderer receives fixed records only, never Dockerfile text or command output.
+    for line in log.splitlines()[:512]:
+        if re.fullmatch(rb"#[0-9]{1,4} (DONE [0-9.]{1,12}s|CACHED)", line):
+            print(line.decode("ascii"))
+        elif b"load metadata for" in line:
+            print("Resolving base image")
+        elif b"load build context" in line:
+            print("Transferring build context")
+        elif b"exporting to image" in line:
+            print("Exporting image")
+    for pattern, message in (
+        (b"429|toomanyrequests|rate limit", "Registry rate limit reached"),
+        (b"failed to resolve source metadata|failed to fetch anonymous token", "Base image lookup failed"),
+        (b"failed to compute cache key", "Check COPY paths and .dockerignore"),
+        (b"failed to read dockerfile", "Dockerfile unavailable to BuildKit"),
+        (b"did not complete successfully", "An offline build command failed"),
+        (b"permission denied", "Operation denied by runner"),
+        (b"no space left", "Runner storage exhausted"),
+    ):
+        if re.search(pattern, log, re.I):
+            print(message)
+
+
 def build():
     import resource  # Linux only.
     source, revision = os.environ["SOURCE"], os.environ["REVISION"]
@@ -117,11 +141,8 @@ def build():
                                    cwd=work, env=env, stdin=context, stdout=log, stderr=log,
                                    check=True, timeout=300)
                 finally:
-                    # Only emit bounded progress records, never arbitrary source or command output.
                     log.seek(0)
-                    for line in log.read(256 * 1024).splitlines()[:512]:
-                        if re.fullmatch(rb"#[0-9]{1,4} (DONE [0-9.]{1,12}s|CACHED)", line):
-                            print(line.decode("ascii"))
+                    report_progress(log.read(256 * 1024))
         result = run_tool(["docker", "image", "inspect", "--format", "{{.Id}} {{.Size}}", tag],
                           stdout=subprocess.PIPE)
         match = re.fullmatch(rb"(sha256:[0-9a-f]{64}) ([0-9]+)\s*", result)

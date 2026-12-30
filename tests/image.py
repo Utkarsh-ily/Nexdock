@@ -1,12 +1,13 @@
 """Exercise input policy only. Do not fetch source, execute recipes or start Docker."""
 import io
+from contextlib import redirect_stdout
 import sys
 import tarfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from build_image import BuildError, check_archive, check_recipe, source_spec
+from build_image import BuildError, check_archive, check_recipe, report_progress, source_spec
 
 
 def archive(name="Dockerfile", kind=tarfile.REGTYPE):
@@ -22,6 +23,12 @@ def archive(name="Dockerfile", kind=tarfile.REGTYPE):
 
 
 class Policy(unittest.TestCase):
+    def test_logs(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            report_progress(b"#1 DONE 0.1s\n::warning::sensitive\nerror 429 sensitive\n")
+        self.assertEqual(output.getvalue(), "#1 DONE 0.1s\nRegistry rate limit reached\n")
+
     def test_source(self):
         sha = "a" * 40
         self.assertEqual(source_spec("a/b/demo/hello", sha), ("https://github.com/a/b.git", "demo/hello"))
