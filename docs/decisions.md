@@ -12,10 +12,10 @@ Accepted decisions guide implementation. Proposed choices remain open for discus
 
 | # | Topic | Choice | Why | Status |
 |---|---|---|---|---|
-| 1 | Execution | Docker only | One path to test | Proposed |
+| 1 | Execution | Docker images | One output format to test | Accepted |
 | 2 | Server link | User-initiated direct connection to the VPS | No central service or enrollment required | Accepted |
-| 3 | Git | GitHub App only | Scoped, short-lived tokens | Proposed |
-| 4 | Build | Dockerfile only, separate BuildKit builder | Smaller scope, better isolation | Proposed |
+| 3 | Git | Public GitHub repositories at a full commit SHA, manual workflow requests through GitHub CLI | No source credentials. Private repositories and the GitHub App are deferred | Accepted |
+| 4 | Build | Dockerfile only, BuildKit on a fresh GitHub-hosted Ubuntu runner | Isolate the build from desktop and VPS credentials. Save a short-lived image artifact and logs | Accepted |
 | 5 | Image delivery | Private self-hosted registry | Gives agents pull by digest and rollback | Proposed |
 | 6 | Proxy | Caddy | Automatic HTTPS, config through an API | Proposed |
 | 7 | Accounts | Current Windows user, no Nexdock login or teams | Local single-user desktop app | Accepted |

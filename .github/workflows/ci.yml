@@ -11,6 +11,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Test build input validation without executing a Dockerfile
+        run: python -I -B tests/image.py
       - name: Build standalone executable and test local storage
         shell: powershell
         run: .\apps\desktop\build.ps1

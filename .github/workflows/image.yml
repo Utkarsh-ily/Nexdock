@@ -1,0 +1,39 @@
+name: Build image
+run-name: ${{ inputs.source }}@${{ inputs.revision }}
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Public owner/repo or owner/repo/subdirectory
+        required: true
+        type: string
+      revision:
+        description: Full 40-character Git commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+
+jobs:
+  image:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: Validate public source and build image
+        env:
+          SOURCE: ${{ inputs.source }}
+          REVISION: ${{ inputs.revision }}
+        run: python3 -I tools/build_image.py
+      - name: Upload verified image
+        uses: actions/upload-artifact@v7
+        with:
+          name: image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: image.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
