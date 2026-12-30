@@ -24,7 +24,7 @@ inline Message describe(Status state) {
     case Status::Empty:
         return {L"Add your first server", L"Save a server address on this PC to get started."};
     case Status::Saved:
-        return {L"Server saved", L"Test access with your Windows SSH agent when you're ready."};
+        return {L"Server saved", L"Refresh metrics to read usage over SSH from Ubuntu LTS."};
     case Status::NewProfile:
         return {L"Add a server", L"Enter the SSH address below to save another profile."};
     case Status::Duplicate:
@@ -42,6 +42,14 @@ inline Message describe(Status state) {
         return {L"Saving locally", L"Writing your settings to this Windows profile."};
     case Status::Checking:
         return {L"Checking access", L"Waiting for the SSH server to respond."};
+    case Status::Refreshing:
+        return {L"Reading server usage", L"Sampling CPU for one second and checking RAM and disk space."};
+    case Status::Measured:
+        return {L"Server usage", L"Refresh for a new snapshot. Each SSH connection closes after sampling."};
+    case Status::BadMetrics:
+        return {L"Metrics unavailable", L"Check access to /proc and df on Ubuntu LTS, then refresh."};
+    case Status::TimedOut:
+        return {L"Request timed out", L"Check the network and server load, then try again."};
     case Status::Verified:
         return {L"Connection verified", L"The SSH check succeeded. The test connection is now closed."};
     case Status::Failed:
@@ -111,8 +119,43 @@ inline void stack(Graphics &g, float x, float y, Color color) {
 inline float contentLeft(float width) { return (std::max)(32.f, (width - 900.f) / 2); }
 inline float contentTop(float height) { return 96 + (std::min)((height - 570) * 0.32f, 84.f); }
 
+struct Readings {
+    unsigned values[3]{};
+    bool present = false, stale = false;
+    std::wstring caption = L"No readings yet";
+    inline static constexpr Text names[] = {L"CPU", L"RAM", L"Root disk (/)"};
+
+    std::wstring value(int i) const { return present ? std::to_wstring(values[i]) + L"%" : L"—"; }
+    std::wstring summary() const {
+        std::wstring text = caption;
+        for (int i = 0; present && i < 3; ++i)
+            text += std::wstring(L". ") + names[i] + L" " + value(i);
+        return text;
+    }
+};
+
+inline void usage(Graphics &g, float x, float y, float w, Message status, const Readings &data) {
+    const auto &c = colors;
+    const auto tone = data.stale ? c.warning : c.accent;
+    panel(g, {x, y, w, 216}, c.panel, c.line);
+    label(g, status.title, {x + 22, y + 12, w - 200, 38}, c.text, 24, true);
+    label(g, status.hint, {x + 23, y + 49, w - 205, 42}, c.muted, 14);
+    const float column = (w - 100) / 3;
+    for (int i = 0; i < 3; ++i) {
+        float left = x + 24 + i * (column + 26);
+        label(g, Readings::names[i], {left, y + 101, column - 64, 36}, c.muted, 14, true);
+        label(g, data.value(i).c_str(), {left, y + 98, column, 38}, c.text, 21, true, StringAlignmentFar);
+        SolidBrush track(c.line), fill(tone);
+        g.FillRectangle(&track, left, y + 145, column, 5.f);
+        if (data.present && data.values[i])
+            g.FillRectangle(&fill, left, y + 145, column * data.values[i] / 100.f, 5.f);
+    }
+    label(g, data.caption.c_str(), {x + 23, y + 165, w - 46, 35}, data.stale ? tone : c.muted, 14,
+          data.stale);
+}
+
 inline void dashboard(Graphics &g, float width, float height, Status state, bool focused, size_t count,
-                      bool selected) {
+                      bool selected, const Readings &data) {
     const auto &c = colors;
     const auto content = describe(state);
     const bool warning = state == Status::StorageError || state == Status::Invalid ||
@@ -126,17 +169,23 @@ inline void dashboard(Graphics &g, float width, float height, Status state, bool
     Point logo[] = {{35, 47}, {35, 24}, {55, 46}, {55, 23}};
     g.DrawLines(&mark, logo, 4);
     label(g, L"Nexdock", {68, 10, 160, 50}, c.text, 22, true);
-    const float left = contentLeft(width), w = width - 2 * left, y = contentTop(height);
-    panel(g, {left, y, w, 174}, c.panel, c.line);
-    SolidBrush dot(tone);
-    g.FillEllipse(&dot, left + 30, y + 35, 8.f, 8.f);
-    label(g, L"LOCAL WORKSPACE", {left + 46, y + 25, 200, 26}, c.muted, 12, true);
-    label(g, content.title, {left + 26, y + 51, w - 224, 56}, c.text, 31, true);
-    label(g, content.hint, {left + 28, y + 102, w - 260, 52}, c.muted, 16);
-    auto clip = g.Save();
-    g.SetClip(RectF(left + w - 230, y + 1, 215, 172));
-    stack(g, left + w - 116, y + 105, tone);
-    g.Restore(clip);
+    const float left = contentLeft(width), w = width - 2 * left;
+    float y = contentTop(height);
+    if (selected) {
+        usage(g, left, y, w, content, data);
+        y += 42;
+    } else {
+        panel(g, {left, y, w, 174}, c.panel, c.line);
+        SolidBrush dot(tone);
+        g.FillEllipse(&dot, left + 30, y + 35, 8.f, 8.f);
+        label(g, L"LOCAL WORKSPACE", {left + 46, y + 25, 200, 26}, c.muted, 12, true);
+        label(g, content.title, {left + 26, y + 51, w - 224, 56}, c.text, 31, true);
+        label(g, content.hint, {left + 28, y + 102, w - 260, 52}, c.muted, 16);
+        auto clip = g.Save();
+        g.SetClip(RectF(left + w - 230, y + 1, 215, 172));
+        stack(g, left + w - 116, y + 105, tone);
+        g.Restore(clip);
+    }
 
     label(g, L"Server profiles", {left, y + 196, 245, 32}, c.text, 18, true);
     label(g, L"SSH  /  Key authentication", {left + w - 268, y + 196, 268, 32}, c.muted, 14, false,
@@ -163,7 +212,7 @@ inline void button(const DRAWITEMSTRUCT &item, float scale) {
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
     g.Clear(item.CtlID == 2 ? c.background : c.panel);
     float w = item.rcItem.right / scale, h = item.rcItem.bottom / scale;
-    bool primary = (item.CtlID == 1 || item.CtlID == 5) && !(item.itemState & ODS_DISABLED);
+    bool primary = (item.CtlID == 1 || item.CtlID == 10) && !(item.itemState & ODS_DISABLED);
     Color fill = primary ? c.accent : c.panel;
     if (item.itemState & ODS_SELECTED)
         fill = c.muted;

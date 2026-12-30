@@ -6,6 +6,15 @@ from pathlib import Path
 
 import asyncssh
 
+METRICS = (
+    "export LC_ALL=C && head -n1 /proc/stat && sleep 1 && head -n1 /proc/stat && "
+    "grep -E '^(MemTotal|MemAvailable):' /proc/meminfo && df -k --output=size,used /"
+)
+SAMPLE = (
+    "cpu  10 0 10 100 0 0 0 0 0 0\ncpu  30 0 15 170 5 0 0 0 20 0\n"
+    "MemTotal: 8000 kB\nMemAvailable: 2000 kB\n 1K-blocks Used\n10000 4000\n"
+)
+
 
 async def exercise(folder):
     host = asyncssh.generate_private_key("ssh-ed25519")
@@ -43,9 +52,15 @@ async def exercise(folder):
             events.append("key")
             return allowed
 
-    def handle(process):
+    async def handle(process):
         events.append(process.command)
-        process.exit(0 if process.command == "true" else 1)
+        if process.command == METRICS:
+            if events.count(METRICS) == 1:
+                await asyncio.sleep(1)
+            process.stdout.write(next(replies))
+            process.exit(0)
+        else:
+            process.exit(0 if process.command == "true" else 1)
 
     async with await asyncssh.create_server(
         Server, "127.0.0.1", 0, server_host_keys=[host], process_factory=handle
@@ -66,18 +81,25 @@ async def exercise(folder):
             if trusted is host:
                 expected += ["auth", "key"]
             success = trusted is host and allowed
+            replies = iter([SAMPLE, SAMPLE, "cpu 0\n", SAMPLE + " " * 513,
+                            SAMPLE.replace("4000", "6000"), SAMPLE])
             if success:
-                expected.append("true")
+                expected = expected + ["true"] + (expected + [METRICS]) * 6
+            else:
+                expected *= 2
             app = await asyncio.create_subprocess_exec(
                 "powershell.exe", "-NoProfile", "-File", str(Path(__file__).with_name("desktop.ps1")),
-                "-Fixture", str(folder), "-Port", str(port), *(["-ExpectAccess"] if success else [])
+                "-Fixture", str(folder), "-Port", str(port), *(["-ExpectAccess", "-Screenshot"] if success else [])
             )
             result = await app.wait()
             # OpenSSH can offer a key before sending a signed request.
             stages = [e for i, e in enumerate(events) if e != "key" or events[i-1] != "key"]
             if result or stages != expected or hosts.read_bytes() != record:
-                raise RuntimeError(f"{case} failed, desktop exit {result}, stages {stages}")
+                summary = ["metrics" if event == METRICS else event for event in stages]
+                raise RuntimeError(f"{case} failed, desktop exit {result}, stages {summary}")
             print(f"Passed: {case}", flush=True)
+            if success:
+                print("Passed: manual metrics, stale readings, invalid replies, recovery and switching", flush=True)
 
 
 if __name__ == "__main__":

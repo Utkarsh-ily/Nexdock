@@ -9,7 +9,10 @@
 
 namespace {
 constexpr UINT resultMessage = WM_APP + 1;
-HWND save, theme, summary, address, test, picker, add, removeProfile;
+HWND save, theme, summary, address, test, picker, add, removeProfile, refresh;
+constexpr UINT_PTR staleTimer = 1;
+std::optional<metrics::Sample> sample;
+ui::Readings readings;
 size_t selected = 0;
 HFONT inputFont;
 HBRUSH inputBrush;
@@ -45,19 +48,47 @@ Status selectionStatus() {
     return saved.profiles.empty() ? Status::Empty : Status::NewProfile;
 }
 
+void layout(HWND window, int width, int height);
+
 void selectProfile(size_t index) {
+    sample.reset();
     selected = index;
     SendMessage(picker, CB_SETCURSEL, index, 0);
     SetWindowText(address, hasSelection() ? saved.profiles[index].c_str() : L"");
+    auto window = GetParent(address);
+    RECT area;
+    GetClientRect(window, &area);
+    if (!IsIconic(window))
+        layout(window, area.right, area.bottom);
+}
+
+void updateReadings(HWND window) {
+    KillTimer(window, staleTimer);
+    readings = {};
+    if (sample) {
+        const auto &s = *sample;
+        readings = {{s.cpu, s.ram, s.disk}, true};
+        const auto delay = s.remaining(GetTickCount64());
+        readings.stale = !delay || (!IsIconic(window) && !SetTimer(window, staleTimer, UINT(delay), nullptr));
+        readings.caption = readings.stale ? L"Stale" : L"Updated";
+        wchar_t date[16], time[16];
+        if (GetDateFormatEx(LOCALE_NAME_INVARIANT, 0, &s.utc, L"yyyy-MM-dd", date, 16, nullptr) &&
+            GetTimeFormatEx(LOCALE_NAME_INVARIANT, 0, &s.utc, L"HH:mm:ss", time, 16))
+            readings.caption += std::wstring(L"  ·  ") + date + L"  " + time + L" UTC";
+    }
+    const auto info = ui::describe(state);
+    auto text = std::wstring(info.title) + L". " + info.hint;
+    if (hasSelection())
+        text += L" " + readings.summary();
+    SetWindowText(summary, text.c_str());
+    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, summary, OBJID_CLIENT, CHILDID_SELF);
+    InvalidateRect(window, nullptr, FALSE);
 }
 
 void show(HWND window, Status next) {
     state = next;
     bool busy = worker.joinable();
     bool retry = state == Status::StorageError;
-    const auto info = ui::describe(state);
-    SetWindowText(summary, (std::wstring(info.title) + L". " + info.hint).c_str());
-    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, summary, OBJID_CLIENT, CHILDID_SELF);
     const bool confirm = state == Status::ConfirmRemove;
     const bool editing = state == Status::Editing || state == Status::Invalid || state == Status::Duplicate;
     const bool cancel = editing || state == Status::NewProfile;
@@ -71,6 +102,7 @@ void show(HWND window, Status next) {
     };
     caption(save, retry ? L"Reload" : L"Save");
     caption(test, state == Status::Checking ? L"Checking..." : L"Test connection");
+    caption(refresh, state == Status::Refreshing ? L"Refreshing..." : L"Refresh metrics");
     caption(add, confirm ? L"Confirm" : cancel ? L"Cancel" : L"New");
     caption(removeProfile, confirm ? L"Cancel" : L"Remove");
     EnableWindow(save, !busy && (retry || editing));
@@ -81,7 +113,9 @@ void show(HWND window, Status next) {
                                 (hasSelection() && saved.profiles.size() < local::maxProfiles)));
     EnableWindow(removeProfile, ready && hasSelection() && !editing);
     EnableWindow(test, ready && hasSelection() && !editing && !confirm);
-    InvalidateRect(window, nullptr, FALSE);
+    ShowWindow(refresh, hasSelection() ? SW_SHOWNA : SW_HIDE);
+    EnableWindow(refresh, ready && hasSelection() && !editing && !confirm);
+    updateReadings(window);
 }
 
 // The worker owns pending until the UI thread joins it on completion.
@@ -89,12 +123,14 @@ struct Task {
     local::Action action;
     local::Settings settings;
     Status result;
+    Remote remote;
+    std::optional<metrics::Sample> reading;
 } pending;
 
-void run(HWND window, local::Action action, bool connect = false) {
+void run(HWND window, local::Action action, Remote remote = Remote::None) {
     if (worker.joinable())
         return;
-    pending = {action, saved, state};
+    pending = {action, saved, state, remote, {}};
     if (action == local::Action::SaveProfiles) {
         auto &profiles = pending.settings.profiles;
         if (state == Status::ConfirmRemove)
@@ -117,11 +153,12 @@ void run(HWND window, local::Action action, bool connect = false) {
     }
     if (action == local::Action::SaveTheme)
         pending.settings.dark = !saved.dark;
-    worker = std::thread([window, connect, index = selected] {
+    worker = std::thread([window, remote, index = selected] {
         auto &s = pending.settings;
-        if (connect)
-            pending.result = checkServer(s.profiles[index]);
-        else if (!local::sync(pending.action, s))
+        if (remote != Remote::None) {
+            auto output = remote == Remote::Metrics ? &pending.reading : nullptr;
+            pending.result = checkServer(s.profiles[index], output);
+        } else if (!local::sync(pending.action, s))
             pending.result = Status::StorageError;
         else if (pending.action != local::Action::SaveTheme)
             pending.result = s.profiles.empty() ? Status::Empty : Status::Saved;
@@ -133,18 +170,23 @@ void run(HWND window, local::Action action, bool connect = false) {
         applyTheme(window, !saved.dark);
         return;
     }
-    show(window, connect                         ? Status::Checking
+    show(window, remote == Remote::Metrics       ? Status::Refreshing
+                 : remote == Remote::Check       ? Status::Checking
                  : action == local::Action::Load ? Status::Loading
                                                  : Status::Saving);
 }
 
 void layout(HWND window, int width, int height) {
     const float d = scale(window);
-    const float left = ui::contentLeft(width / d), w = width / d - 2 * left, y = ui::contentTop(height / d);
+    const float left = ui::contentLeft(width / d), w = width / d - 2 * left;
+    float y = ui::contentTop(height / d);
     auto place = [d](HWND control, float x, float top, float size, float h) {
         MoveWindow(control, int(x * d), int(top * d), int(size * d), int(h * d), TRUE);
     };
     place(theme, width / d - 146, 13, 117, 44);
+    place(refresh, left + w - 172, y + 19, 153, 50);
+    if (hasSelection())
+        y += 42;
     place(picker, left + 22, y + 262, w - 303, 240);
     place(add, left + w - 271, y + 252, 94, 50);
     place(removeProfile, left + w - 172, y + 252, 153, 50);
@@ -178,7 +220,7 @@ void paint(HWND window, HDC target) {
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
         ui::dashboard(g, r.right / dpi, r.bottom / dpi, state, GetFocus() == address, saved.profiles.size(),
-                      hasSelection());
+                      hasSelection(), readings);
     }
     BitBlt(target, 0, 0, r.right, r.bottom, buffer, 0, 0, SRCCOPY);
     SelectObject(buffer, previous);
@@ -208,6 +250,7 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         SendMessage(address, EM_SETLIMITTEXT, 325, 0);
         save = button(L"Save", 1);
         test = button(L"Test connection", 5);
+        refresh = button(L"Refresh metrics", 10);
         applyTheme(window, true);
         run(window, local::Action::Load);
         return 0;
@@ -223,10 +266,20 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
                      SWP_NOZORDER);
         return 0;
     }
-    case WM_SIZE:
-        if (w != SIZE_MINIMIZED)
+    case WM_SIZE: {
+        static bool minimized = false;
+        const bool wasMinimized = minimized;
+        minimized = w == SIZE_MINIMIZED;
+        if (!minimized)
             layout(window, LOWORD(l), HIWORD(l));
+        if (sample && minimized != wasMinimized)
+            updateReadings(window);
         InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    }
+    case WM_TIMER:
+        if (w == staleTimer)
+            updateReadings(window);
         return 0;
     case WM_CTLCOLORLISTBOX:
     case WM_CTLCOLOREDIT:
@@ -241,6 +294,8 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
             if (HIWORD(w) == EN_CHANGE && IsWindowEnabled(address)) {
                 auto value = input();
                 bool changed = hasSelection() ? value != saved.profiles[selected] : !value.empty();
+                if (changed)
+                    sample.reset();
                 auto next = changed ? Status::Editing : selectionStatus();
                 if (state != next)
                     show(window, next);
@@ -260,7 +315,9 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
             if (LOWORD(w) == 2 && IsWindowEnabled(theme))
                 run(window, local::Action::SaveTheme);
             if (LOWORD(w) == 5 && IsWindowEnabled(test))
-                run(window, local::Action::Load, true);
+                run(window, local::Action::Load, Remote::Check);
+            if (LOWORD(w) == 10 && IsWindowEnabled(refresh))
+                run(window, local::Action::Load, Remote::Metrics);
             if (LOWORD(w) == 8 && IsWindowEnabled(add)) {
                 if (state == Status::ConfirmRemove)
                     run(window, local::Action::SaveProfiles);
@@ -282,6 +339,12 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         if (closing) {
             DestroyWindow(window);
             return 0;
+        }
+        if (pending.remote == Remote::Metrics) {
+            if (pending.reading)
+                sample = pending.reading;
+            else if (sample)
+                sample->failed = true;
         }
         if (pending.result != Status::StorageError) {
             saved = std::move(pending.settings);
@@ -320,6 +383,7 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
             ui::button(*reinterpret_cast<DRAWITEMSTRUCT *>(l), scale(window));
         return TRUE;
     case WM_DESTROY:
+        KillTimer(window, staleTimer);
         DeleteObject(inputBrush);
         DeleteObject(inputFont);
         PostQuitMessage(0);

@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "metrics.h"
 
 struct Server {
     std::wstring user, host, port;
@@ -49,13 +50,19 @@ enum class Status {
     ConfirmRemove,
     Saving,
     Checking,
+    Refreshing,
+    Measured,
+    BadMetrics,
+    TimedOut,
     Verified,
     Failed,
     Missing,
     StorageError
 };
 
-inline std::vector<std::wstring> sshArguments(const Server &s) {
+enum class Remote { None, Check, Metrics };
+
+inline std::vector<std::wstring> sshArguments(const Server &s, Remote action = Remote::Check) {
     return {L"ssh.exe",
             L"-F",
             L"none",
@@ -82,10 +89,58 @@ inline std::vector<std::wstring> sshArguments(const Server &s) {
             L"-l",
             s.user,
             s.host,
-            L"true"};
+            action == Remote::Metrics ? metrics::command : L"true"};
 }
 
-inline Status runCheck(const Server &server, const std::wstring &exe) {
+// Only stdout and NUL cross the process boundary. Keep stderr out of the UI and logs.
+struct Output {
+    HANDLE read = nullptr, write = nullptr, sink = INVALID_HANDLE_VALUE;
+    HANDLE inherited[2]{};
+    LPPROC_THREAD_ATTRIBUTE_LIST attributes = nullptr;
+    std::vector<BYTE> storage;
+
+    bool prepare(STARTUPINFOEX &start) {
+        SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+        if (!CreatePipe(&read, &write, &security, 4096) ||
+            !SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0))
+            return false;
+        sink = CreateFile(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          &security, OPEN_EXISTING, 0, nullptr);
+        if (sink == INVALID_HANDLE_VALUE)
+            return false;
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+        storage.resize(size);
+        auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        if (!size || !InitializeProcThreadAttributeList(list, 1, 0, &size))
+            return false;
+        start.lpAttributeList = attributes = list;
+        auto &si = start.StartupInfo;
+        si.cb = sizeof(start);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = write;
+        si.hStdInput = si.hStdError = sink;
+        inherited[0] = write;
+        inherited[1] = sink;
+        return UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                         sizeof(inherited), nullptr, nullptr) != FALSE;
+    }
+    ~Output() {
+        if (attributes)
+            DeleteProcThreadAttributeList(attributes);
+        if (read)
+            CloseHandle(read);
+        if (write)
+            CloseHandle(write);
+        if (sink != INVALID_HANDLE_VALUE)
+            CloseHandle(sink);
+    }
+};
+
+inline Status runCheck(const Server &server, const std::wstring &exe,
+                       std::optional<metrics::Sample> *sample = nullptr, DWORD timeout = 10000) {
+    if (sample)
+        sample->reset();
     wchar_t system[MAX_PATH];
     const auto length = GetSystemDirectory(system, MAX_PATH);
     if (!length || length >= MAX_PATH)
@@ -98,29 +153,53 @@ inline Status runCheck(const Server &server, const std::wstring &exe) {
     directory = nullptr; // Inherit the isolated fixture directory.
 #endif
 
-    // CreateProcess accepts one command line. Every argument is a fixed or validated single token.
+    // The only multi-word argument is a constant without double quotes or backslashes.
     std::wstring line;
-    for (const auto &arg : sshArguments(server)) {
+    for (const auto &arg : sshArguments(server, sample ? Remote::Metrics : Remote::Check)) {
         if (!line.empty())
             line += L' ';
-        line += arg;
+        line += arg.find(L' ') == std::wstring::npos ? arg : L"\"" + arg + L"\"";
     }
-    STARTUPINFO si{sizeof(si)};
+    Output output;
+    STARTUPINFOEX start{};
+    start.StartupInfo.cb = sizeof(STARTUPINFO);
+    if (sample && !output.prepare(start))
+        return Status::BadMetrics;
     PROCESS_INFORMATION process{};
-    if (!CreateProcess(exe.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
-                       directory, &si, &process))
+    DWORD flags = CREATE_NO_WINDOW | (sample ? EXTENDED_STARTUPINFO_PRESENT : 0);
+    if (!CreateProcess(exe.c_str(), line.data(), nullptr, nullptr, sample != nullptr, flags, nullptr,
+                       directory, &start.StartupInfo, &process))
         return Status::Missing;
     CloseHandle(process.hThread);
     DWORD code = 1;
-    if (WaitForSingleObject(process.hProcess, 10000) == WAIT_OBJECT_0)
+    auto result = WaitForSingleObject(process.hProcess, timeout);
+    if (result == WAIT_OBJECT_0)
         GetExitCodeProcess(process.hProcess, &code);
     else
         TerminateProcess(process.hProcess, 1);
     CloseHandle(process.hProcess);
-    return code == 0 ? Status::Verified : Status::Failed;
+    if (result == WAIT_TIMEOUT)
+        return Status::TimedOut;
+    if (code != 0)
+        return sample && code != 255 ? Status::BadMetrics : Status::Failed;
+    if (!sample)
+        return Status::Verified;
+
+    // A normal reply fits well inside the pipe. A blocked writer hits the same process deadline.
+    char buffer[metrics::maxBytes];
+    DWORD count = 0, available = 0;
+    if (!PeekNamedPipe(output.read, buffer, sizeof buffer, &count, &available, nullptr) ||
+        count != available)
+        return Status::BadMetrics;
+    *sample = metrics::parse({buffer, count});
+    if (!*sample)
+        return Status::BadMetrics;
+    GetSystemTime(&(*sample)->utc);
+    (*sample)->received = GetTickCount64();
+    return Status::Measured;
 }
 
-inline Status checkServer(const std::wstring &text) {
+inline Status checkServer(const std::wstring &text, std::optional<metrics::Sample> *sample = nullptr) {
     const auto server = parseServer(text);
     if (!server)
         return Status::Invalid;
@@ -128,5 +207,5 @@ inline Status checkServer(const std::wstring &text) {
     const auto length = GetSystemDirectory(system, MAX_PATH);
     if (!length || length >= MAX_PATH)
         return Status::Missing;
-    return runCheck(*server, std::wstring(system) + L"\\OpenSSH\\ssh.exe");
+    return runCheck(*server, std::wstring(system) + L"\\OpenSSH\\ssh.exe", sample);
 }

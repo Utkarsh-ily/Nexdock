@@ -1,6 +1,10 @@
-param([switch]$Benchmark,[switch]$LaunchOnly,[switch]$Screenshot,
+param([switch]$Benchmark,[switch]$LaunchOnly,[switch]$Screenshot,[switch]$Live,[string]$Server,
       [string]$Fixture,[ValidateRange(1,65535)][int]$Port,[switch]$ExpectAccess)
 $ErrorActionPreference = 'Stop'
+if ($Server -and !$Live) { throw 'A server address requires an explicit -Live run.' }
+if ($Live -and ($env:CI -or $Fixture -or $Benchmark -or $LaunchOnly -or $Screenshot -or $Port -or $ExpectAccess)) {
+    throw 'Live checks must run separately on your desktop.'
+}
 Set-Location "$PSScriptRoot\.."
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
@@ -62,12 +66,14 @@ function Save-ClientImage($Window, $Name) {
 
 function Measure-Idle($App, $Mode) {
     Start-Sleep -Seconds 30
+    if ($App.HasExited) { throw "$Mode process exited while settling (code $($App.ExitCode))" }
     $App.Refresh()
     $time = $App.TotalProcessorTime
     $io = [Desktop]::TransferBytes($App.Handle)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $samples = foreach ($i in 1..60) {
         Start-Sleep -Milliseconds ([Math]::Max(0, [int]($i*1000-$clock.ElapsedMilliseconds)))
+        if ($App.HasExited) { throw "$Mode process exited at sample $i (code $($App.ExitCode))" }
         $memory = [Desktop]::MemoryMiB($App.Handle)
         [PSCustomObject]@{ PrivateMiB=$memory[0]; TotalMiB=$memory[1] }
     }
@@ -89,10 +95,15 @@ function Wait-Text($Control, $Expected) {
     throw "Expected $Expected but read $text"
 }
 
-function Wait-Saved($Theme) {
+function Assert-Reading($Pattern) {
+    $text = [Desktop]::Send($summary,13)
+    if ($text -notmatch $Pattern) { throw "Expected $Pattern but read $text at line $($MyInvocation.ScriptLineNumber)" }
+}
+
+function Wait-Ready($Theme, $Timeout = 5000) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (![Desktop]::IsWindowEnabled($Theme)) {
-        if ($timer.ElapsedMilliseconds -gt 5000) { throw 'Settings did not finish saving' }
+        if ($timer.ElapsedMilliseconds -gt $Timeout) { throw 'Desktop operation timed out' }
         Start-Sleep -Milliseconds 5
     }
 }
@@ -106,6 +117,11 @@ function Assert-Protected {
 }
 
 $root = Join-Path $env:TEMP ('nexdock-test-'+[guid]::NewGuid().ToString('N'))
+if ($Live) {
+    $root = Join-Path $env:LOCALAPPDATA 'Nexdock\LiveTest'
+    $saved = Test-Path -LiteralPath "$root\Nexdock\workspace.sqlite3"
+    if (!$saved -and !$Server) { throw 'For first use, supply -Live -Server user@host.' }
+}
 $start = [Diagnostics.ProcessStartInfo]::new("$PWD\dist\Nexdock.exe")
 $start.UseShellExecute = $false
 $start.EnvironmentVariables['LOCALAPPDATA'] = $root
@@ -114,10 +130,11 @@ if ($Fixture) {
     $start.FileName = "$PWD\dist\LoopbackTests.exe"
     $start.WorkingDirectory = $Fixture
 }
-$repeats = if ($Fixture) {1} elseif ($Benchmark) {5} else {2}
+$repeats = if ($Fixture -or $Live) {1} elseif ($Benchmark) {5} else {2}
 foreach ($run in 1..$repeats) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $app = [Diagnostics.Process]::Start($start)
+    $failed = $false
     try {
         if (!$app.WaitForInputIdle(8000)) { throw 'Launch timed out' }
         do {
@@ -132,6 +149,37 @@ foreach ($run in 1..$repeats) {
         $theme = [Desktop]::GetDlgItem($window,2)
         $address = [Desktop]::GetDlgItem($window,4)
         $test = [Desktop]::GetDlgItem($window,5)
+        $refresh = [Desktop]::GetDlgItem($window,10)
+        if ($Live) {
+            Wait-Ready $theme
+            $current = [Desktop]::Send($address,13)
+            if (!$current) {
+                if (!$Server) { throw 'No live profile. Supply -Live -Server user@host.' }
+                [void][Desktop]::SendMessage($address,12,0,$Server)
+                [void][Desktop]::Send($save,245)
+                Wait-Text $summary 'Server saved'
+                $current = [Desktop]::Send($address,13)
+            }
+            if (!$current -or ($Server -and $current -cne $Server)) { throw 'Live profile mismatch.' }
+            foreach ($control in $test,$refresh) {
+                if (![Desktop]::IsWindowEnabled($control) -or [Desktop]::Send($address,13) -cne $current) {
+                    throw 'Live profile changed or unavailable.'
+                }
+                $timer.Restart()
+                [void][Desktop]::Send($control,245)
+                Wait-Ready $theme 13000
+                $status = [Desktop]::Send($summary,13)
+                if ($control -eq $test) {
+                    if (!$status.StartsWith('Connection verified')) { throw "Access check failed. $status" }
+                    "Access verified in {0:F0} ms" -f $timer.Elapsed.TotalMilliseconds
+                } else {
+                    if (!$status.StartsWith('Server usage')) { throw "Metrics failed. $status" }
+                    Assert-Reading 'Updated .* UTC\. CPU \d+%\. RAM \d+%\. Root disk \(/\) \d+%'
+                    "Snapshot in {0:F0} ms. {1}" -f $timer.Elapsed.TotalMilliseconds,$status.Substring($status.IndexOf('Updated'))
+                }
+            }
+            continue
+        }
         $expected = if ($Benchmark -or $run -eq 1) {'Add your first server'} else {'Server saved'}
         Wait-Text $summary $expected
         $ready = $timer.Elapsed.TotalMilliseconds
@@ -148,12 +196,77 @@ foreach ($run in 1..$repeats) {
             [void][Desktop]::Send($test,245)
             $result = if ($ExpectAccess) {'Connection verified'} else {'Could not connect'}
             Wait-Text $summary $result
+            Assert-Reading 'No readings yet'
+            if (!$ExpectAccess) {
+                [void][Desktop]::Send($refresh,245)
+                Wait-Text $summary 'Could not connect'
+                Assert-Reading 'No readings yet'
+                continue
+            }
+            $picker = [Desktop]::GetDlgItem($window,7)
+            $timer.Restart()
+            [void][Desktop]::PostMessage($refresh,256,13,0) # Enter
+            Wait-Text $summary 'Reading server usage'
+            "Refresh feedback {0:F1} ms" -f $timer.Elapsed.TotalMilliseconds
+            if ([Desktop]::IsWindowEnabled($refresh) -or [Desktop]::IsWindowEnabled($picker)) {
+                throw 'Overlapping refresh or profile change enabled'
+            }
+            [void][Desktop]::Send($refresh,245)
+            $times = foreach ($i in 1..5) {
+                $probe = [Diagnostics.Stopwatch]::StartNew()
+                [void][Desktop]::Send($window,0)
+                $probe.Elapsed.TotalMilliseconds
+                Start-Sleep -Milliseconds 50
+            }
+            $sorted = $times | Sort-Object
+            "Window response during SSH median {0:F2} ms slowest {1:F2} ms" -f $sorted[2],$sorted[-1]
+            Wait-Text $summary 'Server usage'
+            Assert-Reading 'Updated .* UTC\. CPU 25%\. RAM 75%\. Root disk \(/\) 40%'
+            if ($Screenshot) { Save-ClientImage $window 'metrics' }
+            # Expiry must happen in the visible window without a second request or input.
+            Start-Sleep -Seconds 61
+            Assert-Reading 'Stale .* UTC\. CPU 25%\. RAM 75%\. Root disk \(/\) 40%'
+            'Visible expiry passed.'
+            [void][Desktop]::Send($refresh,245)
+            Wait-Text $summary 'Server usage'
+            Assert-Reading 'Updated .* UTC\. CPU 25%\. RAM 75%\. Root disk \(/\) 40%'
+            foreach ($case in 'partial','oversize') {
+                [void][Desktop]::Send($refresh,245)
+                Wait-Text $summary 'Metrics unavailable'
+                Assert-Reading 'Stale .* UTC\. CPU 25%\. RAM 75%\. Root disk \(/\) 40%'
+            }
+            [void][Desktop]::Send($theme,245)
+            Wait-Ready $theme
+            [void][Desktop]::SetWindowPos($window,[IntPtr]::Zero,0,0,720,615,6)
+            if ($Screenshot) { Save-ClientImage $window 'metrics-stale' }
+            [void][Desktop]::Send($refresh,245)
+            Wait-Text $summary 'Server usage'
+            Assert-Reading 'Updated .* UTC\. CPU 25%\. RAM 75%\. Root disk \(/\) 60%'
+            'Recovery passed. Checking expiry on restore.'
+            [void][Desktop]::ShowWindow($window,6)
+            Start-Sleep -Seconds 61
+            [void][Desktop]::ShowWindow($window,9)
+            Assert-Reading 'Stale .* UTC\. CPU 25%\. RAM 75%\. Root disk \(/\) 60%'
+            [void][Desktop]::SendMessage($address,12,0,'other@example.invalid')
+            Wait-Text $summary 'Unsaved changes'
+            Assert-Reading 'No readings yet'
+            if ([Desktop]::IsWindowEnabled($refresh)) { throw 'Edited profile can refresh' }
+            [void][Desktop]::Send([Desktop]::GetDlgItem($window,8),245)
+            Wait-Text $summary 'Server saved'
+            [void][Desktop]::Send($refresh,245)
+            Wait-Text $summary 'Server usage'
+            Assert-Reading 'Updated .* UTC\. CPU 25%\. RAM 75%\. Root disk \(/\) 40%'
+            [void][Desktop]::SendMessage($picker,334,0,$null)
+            [void][Desktop]::SendMessage($window,273,65543,$null)
+            Wait-Text $address 'alice@example.invalid'
+            Assert-Reading 'No readings yet'
             continue
         }
         if ($run -eq 2 -and !$Benchmark) {
             Wait-Text $theme 'Dark mode'
             Wait-Text $address 'alice@example.invalid:2222'
             if (![Desktop]::IsWindowEnabled($test)) { throw 'Saved profile cannot be tested' }
+            if (![Desktop]::IsWindowEnabled($refresh)) { throw 'Saved profile cannot refresh' }
             if ($Screenshot) { Save-ClientImage $window 'saved' }
             $picker = [Desktop]::GetDlgItem($window,7)
             $new = [Desktop]::GetDlgItem($window,8)
@@ -164,6 +277,7 @@ foreach ($run in 1..$repeats) {
             [void][Desktop]::Send($save,245)
             Wait-Text $summary 'Already saved'
             if ([Desktop]::IsWindowEnabled($test)) { throw 'Unsaved profile can connect' }
+            if ([Desktop]::IsWindowEnabled($refresh)) { throw 'Unsaved profile can refresh' }
             [void][Desktop]::SendMessage($address,12,0,'bob@second.invalid')
             [void][Desktop]::Send($save,245)
             Wait-Text $summary 'Server saved'
@@ -194,22 +308,23 @@ foreach ($run in 1..$repeats) {
             if ([Desktop]::IsWindowEnabled($test)) { throw 'Removed profile can connect' }
         } else {
             if ([Desktop]::IsWindowEnabled($test)) { throw 'Empty profile must not connect' }
+            if ([Desktop]::IsWindowEnabled($refresh)) { throw 'Empty profile can refresh' }
             if ($Screenshot) { Save-ClientImage $window 'dark' }
             $timer.Restart()
             [void][Desktop]::Send($theme,245)
             Wait-Text $theme 'Dark mode'
             Wait-Text $summary $expected
             $toggle = $timer.Elapsed.TotalMilliseconds
-            Wait-Saved $theme
+            Wait-Ready $theme
             if ($Screenshot) { Save-ClientImage $window 'light' }
             [void][Desktop]::Send($theme,245)
             Wait-Text $theme 'Light mode'
-            Wait-Saved $theme
+            Wait-Ready $theme
             Wait-Text $summary $expected
             if (!$Benchmark) {
                 [void][Desktop]::PostMessage($theme,256,13,0)
                 Wait-Text $theme 'Dark mode'
-                Wait-Saved $theme
+                Wait-Ready $theme
                 Wait-Text $summary $expected
                 [void][Desktop]::SetWindowPos($window,[IntPtr]::Zero,0,0,720,615,6)
                 if ($Screenshot) { Save-ClientImage $window 'compact' }
@@ -229,11 +344,19 @@ foreach ($run in 1..$repeats) {
         if ($sample) { Measure-Idle $app 'Minimized' }
         [void][Desktop]::ShowWindow($window,9)
         Wait-Text $summary $expected
+    } catch {
+        $failed = $true
+        throw
     } finally {
-        [void]$app.CloseMainWindow()
-        if (!$app.WaitForExit(4000) -or $app.ExitCode -ne 0) { throw 'Unclean exit' }
-        $app.Dispose()
+        try {
+            if (!$app.HasExited) {
+                [void]$app.CloseMainWindow()
+                if (!$app.WaitForExit(4000) -or $app.ExitCode -ne 0) { throw 'Unclean exit' }
+            } elseif (!$failed) {
+                throw "Unexpected early exit (code $($app.ExitCode))"
+            }
+        } finally { $app.Dispose() }
     }
 }
-Assert-Protected
+if (!$Live) { Assert-Protected }
 'Local desktop checks passed.'

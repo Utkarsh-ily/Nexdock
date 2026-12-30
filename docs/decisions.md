@@ -22,7 +22,7 @@ Accepted decisions guide implementation. Proposed choices remain open for discus
 | 8 | Monorepo | pnpm workspaces | The native app now builds directly. Optional pnpm aliases remain | Superseded |
 | 9 | Data | Embedded SQLite per Windows user | Replaces PostgreSQL and Drizzle without a database service | Accepted |
 | 10 | Queue | BullMQ on Redis | A server-side queue would add an always-on dependency | Deferred |
-| 11 | Host OS | Ubuntu LTS first | One target to support | Proposed |
+| 11 | Host OS | Ubuntu LTS first | One remote target for metrics and testing | Accepted |
 | 12 | Name | Nexdock (working) | Check trademark, npm, GitHub, domain | Proposed |
 
 ## Local storage and access
@@ -30,3 +30,5 @@ Accepted decisions guide implementation. Proposed choices remain open for discus
 The standalone build replaces the milestone 1 API and PostgreSQL prototype. Its database contained an empty application schema. No data migration or removal of existing PostgreSQL volumes is required.
 
 The first implementation uses the Windows OpenSSH client for a bounded access check. Windows manages the keys. The app only stores a list of DPAPI-protected connection addresses and the user's preferred theme in SQLite. It does not expose an API or persist an authenticated session.
+
+The user can also request an Ubuntu LTS usage snapshot through the same SSH client. A fixed command reads aggregate CPU counters twice, one second apart, then reads memory counters and root filesystem usage. The desktop accepts a complete reply of at most 512 bytes within a ten-second process deadline. Only the current profile's latest sample is displayed. Its receipt time is UTC and its 60-second expiry uses elapsed time. No background connection, agent deployment or storage change is needed.

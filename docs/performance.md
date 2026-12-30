@@ -1,5 +1,32 @@
 # Windows release measurements
 
+## Milestone 4 — On-demand Ubuntu metrics
+
+Measured on 2026-12-30 from the working tree based on `31f56a2` with the same Windows 11 x64 machine, power plan, toolchain and [procedure](#reproduce). The unsigned standalone executable is 212,480 bytes (207.5 KiB), up 18.5 KiB for collection, validation and display. SHA-256 is `EC2159E1A44E200938CF98AF1A0E757922537B25D0C289760888E5BF015A8763`. An intermediate build with C runtime timestamp formatting was 243,200 bytes. Switching to Windows date and time formatting saved 30 KiB. The desktop has no new runtime dependencies.
+
+| Five repeat launches | Responsive window, median / slowest | Local data loaded, median / slowest | Theme switch, median / slowest |
+|---|---:|---:|---:|
+| Milestone 4, first launch series | 216.9 / 319.1 ms | 294.4 / 362.9 ms | 159.9 / 223.1 ms |
+| Milestone 3, paired run | 148.8 / 166.0 ms | 194.7 / 208.6 ms | 168.5 / 188.0 ms |
+| Milestone 4, paired run | 128.7 / 141.9 ms | 167.2 / 183.3 ms | 105.5 / 187.0 ms |
+| Milestone 4, second launch series | 170.7 / 278.8 ms | 202.2 / 333.1 ms | 206.4 / 259.1 ms |
+| Milestone 4, third launch series | 175.8 / 197.3 ms | 221.1 / 238.8 ms | 153.8 / 219.7 ms |
+
+The first series was slower than milestone 3's published benchmark. To check this, we rebuilt the previous release under `dist/` and ran `-Benchmark -LaunchOnly` on each build back to back in separate Windows PowerShell processes. The slowdown did not repeat in that comparison. Launches and theme switches varied across runs on the shared desktop. All three longer runs had higher theme-switch medians than milestone 3's 132.0 ms. The empty workspace has no active metrics timer or SSH operation. These results do not establish a consistent speed change.
+
+Two initial idle runs ended with “Process has exited” during cleanup. The harness had been sampling process counters even after the window closed. We discarded both minimized measurements. The harness now checks for early exit after settling and at every sample, records the exit code on failure and preserves errors during cleanup. The cause of those exits is unknown.
+
+| Completed rerun, 60 samples per state | Visible | Minimized |
+|---|---:|---:|
+| Average CPU, percentage of machine capacity | 0.0000% | 0.0000% |
+| Total working set, median / peak | 16.191 / 16.559 MiB | 16.012 / 16.016 MiB |
+| Private working set, median / peak | 0.578 / 0.945 MiB | 0.395 / 0.398 MiB |
+| Process read and write bytes | 0 | 0 |
+
+The third run passed through restore and clean exit. Compared with milestone 3, median private memory fell 0.266 MiB visible and rose 0.266 MiB minimized. Total resident memory rose 1.826 MiB visible and 14.903 MiB minimized. Most of the minimized difference was shared pages. Windows trimmed much less of the working set in this run. We did not isolate why, so the earlier low minimized footprint should not be assumed. Zero CPU means no change detectable at the process counter resolution. The separate loopback tests overlapped part of sampling. The figures cover only the idle release process. Independent network and disk traces, SSH client resource costs, cold boot, long-term memory growth and a real VPS workload were not measured.
+
+The [loopback test](../tests/ssh.py) ran against a separate desktop build with a disposable SSH identity. With the first reply delayed by one second, pressing Enter on **Refresh metrics** took 107.8 and 87.0 ms to update the status text in two complete runs. During those requests five synchronous window message probes per run took 0.94 and 0.17 ms at the median and 1.34 and 0.54 ms at the slowest. These measure message handling, not frame presentation. The test waited 61 seconds each while visible and minimized and verified the exact SSH event sequence, including no automatic reconnect. There is no continuous update stream.
+
 ## Milestone 3 — Multiple profiles and direct SSH checks
 
 Measured on 2026-12-30 from the working tree based on `f7deb1c`. The Windows 11 x64 machine, power plan, toolchain and [test procedure](#reproduce) match milestone 2. The unsigned standalone executable is 193,536 bytes (189 KiB), an increase of 9.5 KiB. Its SHA-256 is `FBA70E3D7AD8D1AC5B61C32A7CD8A4EB1EAEB6161920812DE79C344CD3EB57D6`. Python and AsyncSSH are only used for the integration test.

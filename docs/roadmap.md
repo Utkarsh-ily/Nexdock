@@ -5,7 +5,8 @@
   - Local Windows tests covered a clean build, offline startup, protected storage, retry after invalid input, keyboard navigation, persistence across restarts and a simulated SSH client. No real VPS was contacted.
 - [x] 3. Direct VPS access. **Done when** a disposable SSH server verifies the complete connection flow, including trust and access failures. Support managing and removing saved profiles.
   - Local Windows tests covered profile migration, selection, editing, duplicate detection, removal and conflicting saves. The [loopback test](../tests/ssh.py) used Windows OpenSSH, temporary keys and a separate test build to verify unknown and changed host keys, denied access and a successful check. No personal SSH agent or real VPS was used. See the [release measurements](performance.md).
-- [ ] 4. CPU, RAM, disk metrics. **Done when** the dashboard shows them and marks stale data.
+- [x] 4. CPU, RAM, disk metrics. **Done when** the dashboard shows them and marks stale data.
+  - **Refresh metrics** reads an Ubuntu LTS snapshot over SSH on request. The dashboard marks the last reading stale after 60 seconds or a failed refresh and clears it on profile changes. The fixed command ran locally in Ubuntu WSL. Windows native and loopback tests covered parsing, timeout, invalid replies, recovery, expiry while visible and on restore, and switching profiles. No real VPS was used. See the [release measurements](performance.md).
 - [ ] 5. Git integration and isolated Dockerfile build with logs. **Done when** a sample repo produces an image.
 - [ ] 6. Deploy to the server with env vars. **Done when** the app responds and secrets appear in no log.
 - [ ] 7. Routing, HTTPS, health check. **Done when** a broken release leaves the old one serving.

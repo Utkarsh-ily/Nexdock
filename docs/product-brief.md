@@ -77,7 +77,7 @@ Working name: Nexdock. Also considered: Dockyard, Forge, Shipyard, Launchpad, Ir
 
 ### Desktop
 
-A native Win32 window uses GDI+ for drawing and Windows controls for text and keyboard input. A short-lived worker handles storage or a connection check. No browser engine, package manager, database server or background process is needed at launch.
+A native Win32 window uses GDI+ for drawing and Windows controls for text and keyboard input. A short-lived worker handles storage, a connection check or a requested usage snapshot. No browser engine, package manager, database server or background process is needed at launch.
 
 ### Local storage
 
@@ -85,7 +85,7 @@ The Windows SQLite library maintains a versioned database under the current user
 
 ### Server access
 
-The app invokes Windows OpenSSH only when requested. Use a previously verified host key and an existing SSH agent key. Disable interactive prompts, user-supplied commands and forwarding. The first operation checks access, then disconnects. It does not install software or change the VPS.
+The app invokes Windows OpenSSH only when requested. Use a previously verified host key and an existing SSH agent key. Disable interactive prompts, user-supplied commands and forwarding. The user can check access or read CPU, RAM and root disk usage from an Ubuntu LTS host. Both operations disconnect after completion. Neither installs software or changes the VPS.
 
 ### Future deployment work
 
@@ -100,7 +100,7 @@ Run builds away from the desktop and its credentials. Treat source, Dockerfiles,
 
 ## 6. Main user journeys
 
-**Setup** — Open the executable, choose a theme, save an SSH address and test access when ready. No server is needed for setup.
+**Setup** — Open the executable, choose a theme, save an SSH address and test access when ready. No server is needed for setup. Select a saved Ubuntu LTS server and choose **Refresh metrics** to see a timestamped snapshot.
 
 **Deploy** — Select a saved VPS, choose a repository and revision, configure the build, review the destination, then request deployment. This is planned work.
 
@@ -160,4 +160,4 @@ Prioritise deployment state, current release, server health, logs and clear fail
 
 ## 12. Open decisions
 
-The remaining choices include supported VPS operating systems, build isolation, container runtime, Git providers, proxy, artifact delivery, signing and desktop updates. See the [decision log](decisions.md).
+The remaining choices include additional VPS operating systems, build isolation, container runtime, Git providers, proxy, artifact delivery, signing and desktop updates. See the [decision log](decisions.md).
