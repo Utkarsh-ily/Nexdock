@@ -1,5 +1,6 @@
 """Exercise input policy only. Do not fetch source, execute recipes or start Docker."""
 import io
+import os
 from contextlib import redirect_stdout
 import sys
 import tarfile
@@ -7,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from build_image import BuildError, check_archive, check_recipe, report_progress, source_spec
+from build_image import BuildError, check_archive, check_recipe, context_file, report_progress, source_spec
 
 
 def archive(name="Dockerfile", kind=tarfile.REGTYPE):
@@ -23,6 +24,14 @@ def archive(name="Dockerfile", kind=tarfile.REGTYPE):
 
 
 class Policy(unittest.TestCase):
+    def test_child_reads_archive_start(self):
+        with context_file() as stream:
+            stream.write(archive().getvalue())
+            stream.seek(0)
+            check_archive(stream)
+            stream.seek(0)
+            self.assertEqual(os.read(stream.fileno(), 10), b"Dockerfile")
+
     def test_logs(self):
         output = io.StringIO()
         with redirect_stdout(output):

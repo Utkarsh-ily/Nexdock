@@ -71,6 +71,11 @@ def check_archive(stream):
     return check_recipe(recipe)
 
 
+def context_file():
+    # The Docker child reads the OS handle. A buffered seek can leave its offset inside the tar.
+    return tempfile.TemporaryFile(buffering=0)
+
+
 def report_progress(log):
     # Renderer receives fixed records only, never Dockerfile text or command output.
     for line in log.splitlines()[:512]:
@@ -121,7 +126,7 @@ def build():
         head = run_tool(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"], stdout=subprocess.PIPE)
         if head.strip() != revision.encode():
             raise BuildError("REVISION_MISMATCH: fetched commit did not match")
-        with tempfile.TemporaryFile() as context:
+        with context_file() as context:
             tree = f"{revision}:{folder}" if folder else revision
             run_tool(["git", "archive", "--format=tar", tree], stdout=context)
             size = context.tell()
