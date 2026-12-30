@@ -1,0 +1,7 @@
+{
+  "port": 4319,
+  "live": "/health/live",
+  "ready": "/health/ready",
+  "online": { "status": "ready" },
+  "offline": { "status": "unavailable", "code": "DATABASE_UNAVAILABLE", "message": "Check PostgreSQL and run migrations." }
+}

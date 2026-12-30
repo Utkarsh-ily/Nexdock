@@ -1,0 +1,14 @@
+{
+  "private": true,
+  "type": "module",
+  "name": "@nexdock/database",
+  "exports": "./dist/index.js",
+  "devDependencies": {
+    "@types/pg": "8.23.1"
+  },
+  "dependencies": {
+    "@nexdock/shared": "workspace:*",
+    "pg": "8.23.1",
+    "drizzle-orm": "0.45.4"
+  }
+}
