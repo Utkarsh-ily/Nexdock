@@ -2,9 +2,9 @@
 
 ## Product requirements
 
-The primary interface is a Windows desktop `.exe`. It must launch quickly, respond promptly and minimize CPU, memory, network and disk use. The desktop client talks to the self-hosted control plane. Decision 11 concerns the server OS.
+The primary interface is a Windows desktop `.exe`. It must launch quickly, respond promptly and minimize CPU, memory, network and disk use. The application runs locally under the signed-in Windows user. A VPS is optional until the user chooses to connect. Decision 11 concerns the remote server OS.
 
-Milestone 1 uses the Windows SDK directly (Win32, GDI+ and WinHTTP) with a statically linked C++ runtime. This keeps the x64 executable portable without adding a UI framework or a background process. Custom drawing requires testing keyboard access, scaling and accessible text. The [Windows release benchmark](performance.md) records the baseline and how to reproduce it.
+The desktop uses the Windows SDK directly (Win32, GDI+, Windows SQLite and DPAPI) with a statically linked C++ runtime. This keeps the x64 executable portable without adding a UI framework or a background process. Custom drawing requires testing keyboard access, scaling and accessible text. The [Windows release benchmark](performance.md) records the baseline and how to reproduce it.
 
 ## Architecture choices
 
@@ -13,14 +13,20 @@ Accepted decisions guide implementation. Proposed choices remain open for discus
 | # | Topic | Choice | Why | Status |
 |---|---|---|---|---|
 | 1 | Execution | Docker only | One path to test | Proposed |
-| 2 | Server link | Agent connects out over WebSocket/TLS | No control port or stored SSH keys | Proposed |
+| 2 | Server link | User-initiated direct connection to the VPS | No central service or enrollment required | Accepted |
 | 3 | Git | GitHub App only | Scoped, short-lived tokens | Proposed |
 | 4 | Build | Dockerfile only, separate BuildKit builder | Smaller scope, better isolation | Proposed |
 | 5 | Image delivery | Private self-hosted registry | Gives agents pull by digest and rollback | Proposed |
 | 6 | Proxy | Caddy | Automatic HTTPS, config through an API | Proposed |
-| 7 | Accounts | One local admin, ownership columns kept | Teams can come later | Proposed |
-| 8 | Monorepo | pnpm workspaces | Simple | Accepted |
-| 9 | Data | PostgreSQL with Drizzle | Typed, SQL-like | Accepted |
-| 10 | Queue | BullMQ on Redis | Retries and concurrency built in | Proposed |
+| 7 | Accounts | Current Windows user, no Nexdock login or teams | Local single-user desktop app | Accepted |
+| 8 | Monorepo | pnpm workspaces | The native app now builds directly. Optional pnpm aliases remain | Superseded |
+| 9 | Data | Embedded SQLite per Windows user | Replaces PostgreSQL and Drizzle without a database service | Accepted |
+| 10 | Queue | BullMQ on Redis | A server-side queue would add an always-on dependency | Deferred |
 | 11 | Host OS | Ubuntu LTS first | One target to support | Proposed |
 | 12 | Name | Nexdock (working) | Check trademark, npm, GitHub, domain | Proposed |
+
+## Local storage and access
+
+The standalone build replaces the milestone 1 API and PostgreSQL prototype. Its database contained an empty application schema. No data migration or removal of existing PostgreSQL volumes is required.
+
+The first implementation uses the Windows OpenSSH client for a bounded access check. Windows manages the keys. The app only stores a DPAPI-protected connection address and the user's preferred theme in SQLite. It does not expose an API or persist an authenticated session.

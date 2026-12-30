@@ -1,10 +1,47 @@
-# Windows release baseline
+# Windows release measurements
+
+## Milestone 2 — Standalone workspace
+
+Measured on 2026-12-30 from a clean copy of the pending source based on `3d5b275`. The native x64 build uses the Windows SQLite and data protection libraries. The unsigned executable is 183,808 bytes (179.5 KiB), up 7.5 KiB from milestone 1. SHA-256 of the measured binary is `47086A064971DD8E4EC037DE854D786D6FE3D797E93A1BECB186BA606F7497A6`.
+
+| Five repeat launches | Median | Slowest |
+|---|---:|---:|
+| First responsive window | 107.7 ms | 130.0 ms |
+| Local workspace loaded | 135.5 ms | 169.5 ms |
+| Theme switch | 136.7 ms | 140.3 ms |
+
+The first smoke launch in a new build folder took 795 ms. The first launch of the copied executable in the project output folder took 1,259 ms. Neither run followed a reboot. The five repeats used an isolated workspace with no saved server. The application opened and loaded local data without the former API or database service.
+
+The repeat launch median falls between the two earlier measurements. Theme switches were slower than the original in-memory toggle. In the first local implementation a theme switch waited for the database update and took 187 ms at the median. The current build repaints before waiting for the background save. The benchmark checks the visible button state separately from the completion of that save.
+
+| 60 samples | Visible | Minimized |
+|---|---:|---:|
+| Average CPU, percentage of machine capacity | 0.0000% | 0.0412% |
+| Median private working set | 1.379 MiB | 1.143 MiB |
+| Peak sampled private working set | 1.816 MiB | 1.219 MiB |
+| Process read and write bytes | 0 | 0 |
+
+Private working set excludes shared pages. Total working set in a separate visible spot check was 16.4 MiB. The measured process had no SSH operation in flight. Windows can trim resident pages and CPU counters have finite resolution. A previous build was also idle during part of this run. The desktop was shared with other workloads. No separate network trace, long-running leak test, real VPS or cold reboot was used.
+
+### Reproduce
+
+Use the same machine and power plan described below, with a release build outside a debugger. Run from the project root in Windows PowerShell.
+
+```powershell
+.\apps\desktop\build.ps1
+.\tests\desktop.ps1
+.\tests\desktop.ps1 -Benchmark
+```
+
+The [smoke test](../tests/desktop.ps1) sets a temporary Local AppData directory for the child, checks storage and restarts the executable. Benchmark mode launches five times, measures responsiveness and theme changes using a stopwatch and Windows messages, then measures process counters once per second for 60 seconds each, visible and minimized, after 30 seconds of settling in each state. Use `-Benchmark -LaunchOnly` for a shorter run.
+
+## Milestone 1 — Historical API prototype
 
 Measured on 2026-12-30 using the milestone 1 build. The unsigned x64 executable was 176,128 bytes (172 KiB), distributed as one file with no installer or companion process. SHA-256 of the measured file was `59CACA20A558CB79C6292EB6488265299407470E41D0EC9B5B953FAA3F44A86C`.
 
 Windows 11 Home build 26300, 125% display scale, Core i5-12450H (12 logical processors), 7.65 GiB usable RAM, My Custom Plan 1. Visual Studio Build Tools 18, Windows SDK 10.0.26100.0, optimized static runtime build. The separate local API used Node.js 24.11.1 and PostgreSQL 17.12.
 
-## Results
+### Results
 
 | Five repeat launches | API ready | API stopped |
 |---|---:|---:|
@@ -25,16 +62,3 @@ The readiness check runs off the UI thread. With the API stopped, the window res
 Private working set counts only resident pages private to this process. Windows may trim these pages. A separate minimized spot check showed 12,201,984 bytes of total working set and 3,751,936 bytes of private commit. CPU time has finite resolution. Zero in this table means no change detectable in that sample.
 
 The API log showed no idle probes. The process I/O counters combine read and write transfers across devices. Network and disk traffic were not independently instrumented. The server and database are outside these client measurements. Streaming workloads, long-term memory growth and a cold reboot remain unmeasured.
-
-## Reproduce
-
-Build from the repository root on x64 Windows without a debugger. Use the [local setup](../README.md) to start the API in a separate terminal.
-
-```powershell
-pnpm desktop:build
-pnpm desktop:bench -Expect Ready
-```
-
-Stop the API and run `pnpm desktop:bench -LaunchOnly` for the five offline launches. Omit `-LaunchOnly` to collect additional offline idle samples.
-
-The [test script](../tests/desktop.ps1) uses a stopwatch from process creation to a responsive main window, then reads the status label. It times a theme button click through synchronous repaint, excluding monitor scan-out. After 30 seconds to settle in each state, it samples once per second for 60 seconds using Windows process counters. Every run checks retry or refresh, minimize, restore and clean exit. Use the same machine and power plan to compare future builds. Investigate sustained idle work and repeatable slowdowns before setting hard budgets.

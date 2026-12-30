@@ -1,9 +1,4 @@
-param(
-    [switch]$Benchmark,
-    [switch]$LaunchOnly,
-    [switch]$Screenshot,
-    [ValidateSet('Offline','Ready','Unavailable','Invalid')]$Expect = 'Offline'
-)
+param([switch]$Benchmark,[switch]$LaunchOnly,[switch]$Screenshot)
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\.."
 Add-Type -AssemblyName System.Drawing
@@ -12,6 +7,9 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class Desktop {
+    [DllImport("user32", CharSet=CharSet.Unicode)]
+    public static extern IntPtr SendMessage(IntPtr hwnd, int msg, int w, string value);
+    [DllImport("user32")] public static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32")] public static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
     [DllImport("user32")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
@@ -76,22 +74,32 @@ function Measure-Idle($App, $Mode) {
     "$Mode CPU {0:F4}% median {1:F3} MiB peak {2:F3} MiB read/write {3} bytes" -f $cpu,(($samples[29]+$samples[30])/2),$samples[-1],([Desktop]::TransferBytes($App.Handle)-$io)
 }
 
-function Assert-Status($Window) {
-    $expectedText = @{Ready='All systems ready';Offline='Control plane offline';Unavailable='Database unavailable';Invalid='Unexpected response'}
-    $label = [Desktop]::GetDlgItem($Window,3)
+function Wait-Text($Control, $Expected) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $text = [Desktop]::Send($label,13)
-        if ($text.StartsWith($expectedText[$Expect])) {return}
-        Start-Sleep -Milliseconds 15
-    } while ($clock.ElapsedMilliseconds -lt 7000)
-    throw "Expected $Expect but read $text"
+        $text = [Desktop]::Send($Control,13)
+        if ($text.StartsWith($Expected)) {return}
+        Start-Sleep -Milliseconds 5
+    } while ($clock.ElapsedMilliseconds -lt 5000)
+    throw "Expected $Expected but read $text"
 }
 
-$repeats = if ($Benchmark) {5} else {1}
+function Wait-Saved($Theme) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (![Desktop]::IsWindowEnabled($Theme)) {
+        if ($timer.ElapsedMilliseconds -gt 5000) { throw 'Settings did not finish saving' }
+        Start-Sleep -Milliseconds 5
+    }
+}
+
+$root = Join-Path $env:TEMP ('nexdock-test-'+[guid]::NewGuid().ToString('N'))
+$start = [Diagnostics.ProcessStartInfo]::new("$PWD\dist\Nexdock.exe")
+$start.UseShellExecute = $false
+$start.EnvironmentVariables['LOCALAPPDATA'] = $root
+$repeats = if ($Benchmark) {5} else {2}
 foreach ($run in 1..$repeats) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $app = [Diagnostics.Process]::Start("$PWD\dist\Nexdock.exe")
+    $app = [Diagnostics.Process]::Start($start)
     try {
         if (!$app.WaitForInputIdle(8000)) { throw 'Launch timed out' }
         do {
@@ -101,39 +109,63 @@ foreach ($run in 1..$repeats) {
         } until ($window.ToInt64() -or $timer.ElapsedMilliseconds -gt 8000)
         [void][Desktop]::Send($window,0)
         $launch = $timer.Elapsed.TotalMilliseconds
-        Assert-Status $window
-        $ready = $timer.Elapsed.TotalMilliseconds
+        $summary = [Desktop]::GetDlgItem($window,3)
+        $save = [Desktop]::GetDlgItem($window,1)
         $theme = [Desktop]::GetDlgItem($window,2)
-        if ($Screenshot) { Save-ClientImage $window 'dark' }
-        $timer.Restart()
-        [void][Desktop]::Send($theme,245)
-        $toggle = $timer.Elapsed.TotalMilliseconds
-        if ([Desktop]::Send($theme,13) -ne 'Dark mode') { throw 'Theme did not change' }
-        if ($Screenshot) { Save-ClientImage $window 'light' }
-        [void][Desktop]::Send($theme,245)
-        if (!$Benchmark) {
-            # WM_KEYDOWN Enter is routed through the app's keyboard handler.
-            [void][Desktop]::PostMessage($theme,256,13,0)
+        $address = [Desktop]::GetDlgItem($window,4)
+        $test = [Desktop]::GetDlgItem($window,5)
+        $expected = if ($Benchmark -or $run -eq 1) {'Add your first server'} else {'Server saved'}
+        Wait-Text $summary $expected
+        $ready = $timer.Elapsed.TotalMilliseconds
+        if ($run -eq 2 -and !$Benchmark) {
+            Wait-Text $theme 'Dark mode'
+            Wait-Text $address 'alice@example.invalid:2222'
+            if (![Desktop]::IsWindowEnabled($test)) { throw 'Saved profile cannot be tested' }
+            if ($Screenshot) { Save-ClientImage $window 'saved' }
+        } else {
+            if ([Desktop]::IsWindowEnabled($test)) { throw 'Empty profile must not connect' }
+            if ($Screenshot) { Save-ClientImage $window 'dark' }
             $timer.Restart()
-            while ([Desktop]::Send($theme,13) -ne 'Dark mode') {
-                if ($timer.ElapsedMilliseconds -gt 2000) { throw 'Enter did not activate theme' }
-                Start-Sleep -Milliseconds 15
+            [void][Desktop]::Send($theme,245)
+            Wait-Text $theme 'Dark mode'
+            Wait-Text $summary $expected
+            $toggle = $timer.Elapsed.TotalMilliseconds
+            Wait-Saved $theme
+            if ($Screenshot) { Save-ClientImage $window 'light' }
+            [void][Desktop]::Send($theme,245)
+            Wait-Text $theme 'Light mode'
+            Wait-Saved $theme
+            Wait-Text $summary $expected
+            if (!$Benchmark) {
+                [void][Desktop]::PostMessage($theme,256,13,0)
+                Wait-Text $theme 'Dark mode'
+                Wait-Saved $theme
+                Wait-Text $summary $expected
+                [void][Desktop]::SetWindowPos($window,[IntPtr]::Zero,0,0,720,550,6)
+                if ($Screenshot) { Save-ClientImage $window 'compact' }
+                [void][Desktop]::SendMessage($address,12,0,'missing-host')
+                [void][Desktop]::Send($save,245)
+                Wait-Text $summary 'Check the address'
+                [void][Desktop]::SendMessage($address,12,0,'alice@example.invalid:2222')
+                [void][Desktop]::Send($save,245)
+                Wait-Text $summary 'Server saved'
+                $expected = 'Server saved'
             }
-            [void][Desktop]::SetWindowPos($window,[IntPtr]::Zero,0,0,720,550,6)
-            if ($Screenshot) { Save-ClientImage $window 'compact' }
+            "Run $run launch {0:F1} ms loaded {1:F1} ms theme {2:F1} ms" -f $launch,$ready,$toggle
         }
-        [void][Desktop]::Send([Desktop]::GetDlgItem($window,1),245)
-        Assert-Status $window
-        "$Expect run $run launch {0:F1} ms status {1:F1} ms theme {2:F1} ms" -f $launch,$ready,$toggle
         $sample = $Benchmark -and !$LaunchOnly -and $run -eq $repeats
         if ($sample) { Measure-Idle $app 'Visible' }
         [void][Desktop]::ShowWindow($window,6)
         if ($sample) { Measure-Idle $app 'Minimized' }
         [void][Desktop]::ShowWindow($window,9)
-        Assert-Status $window
+        Wait-Text $summary $expected
     } finally {
         [void]$app.CloseMainWindow()
         if (!$app.WaitForExit(4000) -or $app.ExitCode -ne 0) { throw 'Unclean exit' }
         $app.Dispose()
     }
 }
+$database = [IO.File]::ReadAllBytes("$root\Nexdock\workspace.sqlite3")
+if ([Text.Encoding]::Unicode.GetString($database).Contains('example.invalid') -or
+    [Text.Encoding]::ASCII.GetString($database).Contains('example.invalid')) { throw 'Plaintext address found' }
+'Local desktop checks passed.'

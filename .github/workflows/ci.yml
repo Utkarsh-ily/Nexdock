@@ -4,34 +4,6 @@ permissions:
   contents: read
 
 jobs:
-  control-plane:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
-      - name: Verify PostgreSQL and local API
-        run: |
-          export NEXDOCK_DB_PASSWORD="$(openssl rand -hex 24)"
-          echo "::add-mask::$NEXDOCK_DB_PASSWORD"
-          docker compose up -d --wait
-          pnpm db:migrate
-          pnpm test:db
-          node apps/api/dist/server.js &
-          api=$!
-          trap 'kill "$api"' EXIT
-          curl --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:4319/health/ready
   desktop:
     runs-on: windows-latest
     timeout-minutes: 10
@@ -39,12 +11,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Compile standalone executable
+      - name: Build standalone executable and test local storage
         shell: powershell
         run: .\apps\desktop\build.ps1
-      - name: Smoke-test offline launch
+      - name: Check offline startup, profile persistence and keyboard controls
         shell: powershell
-        run: .\tests\desktop.ps1 -Expect Offline
+        run: .\tests\desktop.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: Nexdock-windows-x64

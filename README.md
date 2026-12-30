@@ -1,50 +1,32 @@
 # Nexdock
 
-Nexdock is a Windows desktop client and self-hosted control plane for managing applications on your own VPS. The first milestone checks local API and PostgreSQL readiness. Login, connecting servers and deploying applications are [later milestones](docs/roadmap.md).
+Nexdock is a standalone Windows desktop app for managing your own VPS. Open the x64 executable to save a server profile, switch themes or check SSH access. There is no Nexdock account, central server, local web service or database setup.
 
-## Launch the desktop app
+## Run
 
-Open `dist\Nexdock.exe` on x64 Windows. You can copy the executable by itself. It needs no Node.js, browser or local database to open. The build is unsigned.
+Open `Nexdock.exe` on Windows 11 x64. The unsigned executable can run by itself. The first launch creates a small SQLite database for your Windows user. You can work offline.
 
-To compile from source, install Visual Studio Build Tools with Desktop development with C++ and the Windows 11 SDK. In Windows PowerShell at the repository root, run
+1. Enter an SSH address such as `alice@example.invalid` or `alice@example.invalid:2222`. Replace the example with your own username and server. Use a DNS hostname or IPv4 address. The default port is 22.
+2. Choose **Save**. This records a single profile on this PC. Editing and saving replaces that profile. Saving never connects to the server.
+3. To verify access, choose **Test connection**. The check uses the Windows OpenSSH client and a key already loaded in your Windows SSH agent. The server must already have a verified host key in OpenSSH's known hosts. Nexdock will not approve a new or changed host key for you.
+4. A successful check runs the fixed command `true` and disconnects. It confirms access at that moment. There is no background polling.
+
+If a check fails, confirm the address and port, verify your server's host key independently and check your [Windows OpenSSH key setup](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement). The check ignores SSH config aliases and jump hosts. It supports direct public-key authentication only. Never paste a password or private key into the address field.
+
+## Local data
+
+`%LOCALAPPDATA%\Nexdock\workspace.sqlite3` contains the theme and a [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) protected address, including the SSH username. The theme is plain. The address is visible in the app to the signed-in Windows user. Keep using the same Windows profile on the same computer to reopen it. Copying the executable to a different computer leaves this data behind.
+
+## Build and test
+
+Install Visual Studio Build Tools with Desktop development with C++ and the Windows 11 SDK. Run in Windows PowerShell from the repository root.
 
 ```powershell
 .\apps\desktop\build.ps1
+.\tests\desktop.ps1
 .\dist\Nexdock.exe
 ```
 
-The desktop client checks the local API on launch, on restore and on **Refresh** or **F5**. The timestamp shows the last check. Use Tab and Enter to switch themes or retry. The window works offline. Closing it leaves the API running.
+The build compiles the app and runs native storage, validation and process tests. The desktop smoke test uses an isolated profile and a reserved example address. No VPS or personal SSH key is required. The optional pnpm aliases are `pnpm test`, `pnpm desktop` and `pnpm desktop:bench`. There are no package dependencies to install.
 
-## Start the local control plane
-
-Use Node.js 24 LTS (24.11.1 or newer in the 24.x line), pnpm 10.32.1 and Docker Compose with Linux containers. Run these commands in PowerShell from the repository root. Use a separate shell without database credentials for the desktop client.
-
-```powershell
-pnpm install --frozen-lockfile --ignore-scripts
-$env:NEXDOCK_DB_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Local PostgreSQL password' -AsSecureString)).Password
-docker compose up -d --wait
-pnpm db:migrate
-pnpm dev
-```
-
-Choose a unique local password on first boot and enter the same one for the existing volume in later sessions. Supply it in the shell. The API reads process environment variables directly. Keep credentials out of source files and logs.
-
-PostgreSQL 17 listens on `127.0.0.1:54329`. Compose initializes the `nexdock` and `nexdock_test` databases for the local `nexdock` user. The first migration creates the application schema. The test database is separate from application data.
-
-The API binds to `127.0.0.1:4319` only. `GET /health/live` tests the process. `GET /health/ready` returns 200 when the schema is accessible and 503 otherwise. These local probes are unauthenticated. Do not publish or proxy them.
-
-If the desktop shows **Control plane offline**, start the API and retry. For **Database unavailable**, check PostgreSQL, the shell password and migrations. Stop the API with Ctrl+C and keep your data with `docker compose stop`.
-
-## Verify a build
-
-```powershell
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm build
-pnpm test:db
-pnpm desktop:build
-pnpm desktop:test -Expect Ready
-```
-
-Use the database shell for `test:db`. Run the desktop commands in a separate Windows session without the password. With the API stopped, use `pnpm desktop:test` to test offline mode. See the [release measurements](docs/performance.md) for the benchmark commands.
+The [roadmap](docs/roadmap.md) covers planned monitoring and deployment features. See the [performance report](docs/performance.md) for release measurements.

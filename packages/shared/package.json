@@ -1,9 +1,0 @@
-{
-  "private": true,
-  "type": "module",
-  "name": "@nexdock/shared",
-  "exports": "./dist/index.js",
-  "dependencies": {
-    "zod": "4.6.7"
-  }
-}

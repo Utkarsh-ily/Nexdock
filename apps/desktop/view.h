@@ -4,6 +4,7 @@
 
 namespace ui {
 using namespace Gdiplus;
+using ::Status;
 using Text = const wchar_t *;
 
 struct Palette {
@@ -16,25 +17,34 @@ const Palette light = {0xfff5f7f8, 0xffffffff, 0xffdce4e6, 0xff17252c,
 inline Palette colors = dark;
 
 struct Message {
-    Text title, hint, api, database;
+    Text title, hint;
 };
-inline Message describe(State state) {
+inline Message describe(Status state) {
     switch (state) {
-    case State::Ready:
-        return {L"All systems ready", L"The local API and database are responding fine and as expected.",
-                L"Online", L"Ready"};
-    case State::Unavailable:
-        return {L"Database unavailable", L"Check PostgreSQL and run pnpm db:migrate.", L"Online",
-                L"Unavailable"};
-    case State::Offline:
-        return {L"Control plane offline", L"Start the local API with pnpm dev, and then retry.", L"Offline",
-                L"Unknown"};
-    case State::Invalid:
-        return {L"Unexpected response", L"Check that the local port belongs to Nexdock.", L"Unverified",
-                L"Unknown"};
+    case Status::Empty:
+        return {L"Add your first server", L"Save a server address on this PC to get started."};
+    case Status::Saved:
+        return {L"Server saved", L"Test access with your Windows SSH agent when you're ready."};
+    case Status::Editing:
+        return {L"Unsaved changes", L"Save the address before testing the connection."};
+    case Status::Invalid:
+        return {L"Check the address",
+                L"Enter a username, host and optional port from 1 to 65535. Leave out passwords."};
+    case Status::Saving:
+        return {L"Saving locally", L"Writing your settings to this Windows profile."};
+    case Status::Checking:
+        return {L"Checking access", L"Waiting for the SSH server to respond."};
+    case Status::Verified:
+        return {L"Connection verified", L"The SSH check succeeded. The test connection is now closed."};
+    case Status::Failed:
+        return {L"Could not connect", L"Check the server address, trusted host key and Windows SSH agent."};
+    case Status::Missing:
+        return {L"OpenSSH unavailable",
+                L"Enable OpenSSH Client in Windows Optional Features, then try again."};
+    case Status::StorageError:
+        return {L"Storage unavailable", L"Check access to the Nexdock folder in Local AppData and retry."};
     default:
-        return {L"Checking connection", L"Waiting for the local control plane please wait.", L"Checking",
-                L"Checking"};
+        return {L"Opening workspace", L"Loading your local settings."};
     }
 }
 
@@ -62,7 +72,7 @@ inline void panel(Graphics &g, RectF r, Color fill, Color edge, float radius = 1
     g.DrawPath(&pen, &shape);
 }
 
-// The stack lights reflect the latest probe. No animation loop while idle.
+// Draw once per paint. No animation timer while idle.
 inline void stack(Graphics &g, float x, float y, Color color) {
     auto saved = g.Save();
     g.TranslateTransform(x, y);
@@ -89,47 +99,43 @@ inline void stack(Graphics &g, float x, float y, Color color) {
     g.Restore(saved);
 }
 
-inline void dashboard(Graphics &g, float width, float height, State state, Text updated) {
+inline float contentLeft(float width) { return (std::max)(32.f, (width - 900.f) / 2); }
+inline float contentTop(float height) { return 96 + (std::min)((height - 500) * 0.32f, 84.f); }
+
+inline void dashboard(Graphics &g, float width, float height, Status state, bool focused) {
     const auto &c = colors;
     const auto content = describe(state);
-    const Color tone = state == State::Ready ? c.accent : state == State::Checking ? c.muted : c.warning;
+    const bool warning = state == Status::StorageError || state == Status::Invalid ||
+                         state == Status::Failed || state == Status::Missing;
+    const Color tone = warning ? c.warning : c.accent;
     g.Clear(c.background);
     Pen rule(c.line);
     g.DrawLine(&rule, 0.f, 70.f, width, 70.f);
-
     Pen mark(c.accent, 5);
     Point logo[] = {{35, 47}, {35, 24}, {55, 46}, {55, 23}};
     g.DrawLines(&mark, logo, 4);
     label(g, L"Nexdock", {68, 10, 160, 50}, c.text, 22, true);
-
-    float left = (width - (std::min)(width - 64, 900.f)) / 2;
-    float w = width - 2 * left;
-    float y = 96 + (std::min)((height - 500) * 0.32f, 84.f);
+    const float left = contentLeft(width), w = width - 2 * left, y = contentTop(height);
     panel(g, {left, y, w, 174}, c.panel, c.line);
     SolidBrush dot(tone);
     g.FillEllipse(&dot, left + 30, y + 35, 8.f, 8.f);
-    label(g, L"CONTROL PLANE", {left + 46, y + 25, 200, 26}, tone, 12, true);
-    label(g, content.title, {left + 26, y + 51, w - 224, 56}, c.text, 32, true);
+    label(g, L"LOCAL WORKSPACE", {left + 46, y + 25, 200, 26}, c.muted, 12, true);
+    label(g, content.title, {left + 26, y + 51, w - 224, 56}, c.text, 31, true);
     label(g, content.hint, {left + 28, y + 102, w - 260, 52}, c.muted, 16);
     auto clip = g.Save();
     g.SetClip(RectF(left + w - 230, y + 1, 215, 172));
     stack(g, left + w - 116, y + 105, tone);
     g.Restore(clip);
 
-    y += 196;
-    label(g, L"Connection details", {left, y, 245, 32}, c.text, 18, true);
-    label(g, updated, {left + w - 244, y, 244, 32}, c.muted, 14, false, StringAlignmentFar);
-    y += 44;
-    panel(g, {left, y, w, 128}, c.panel, c.line);
-    g.DrawLine(&rule, left + 22, y + 64, left + w - 22, y + 64);
-    auto row = [&](float rowY, Text name, Text detail, Text status, Color color) {
-        label(g, name, {left + 22, rowY, 156, 64}, c.text, 15, true);
-        label(g, detail, {left + 185, rowY, 220, 64}, c.muted, 15);
-        label(g, status, {left + w - 174, rowY, 150, 64}, color, 15, true, StringAlignmentFar);
-    };
-    row(y, L"Control API", endpoint, content.api, state == State::Unavailable ? c.accent : tone);
-    row(y + 64, L"PostgreSQL", L"Database readiness", content.database,
-        state == State::Offline || state == State::Invalid ? c.muted : tone);
+    label(g, L"Server profile", {left, y + 196, 245, 32}, c.text, 18, true);
+    label(g, L"SSH  /  Key authentication", {left + w - 268, y + 196, 268, 32}, c.muted, 14, false,
+          StringAlignmentFar);
+    panel(g, {left, y + 240, w, 128}, c.panel, c.line);
+    label(g, L"SSH address", {left + 22, y + 250, 160, 32}, c.text, 14, true);
+    label(g, L"user@host  or  user@host:port", {left + 148, y + 250, 290, 32}, c.muted, 14);
+    panel(g, {left + 22, y + 289, w - 303, 44}, c.background, focused ? c.accent : c.line, 7);
+    label(g, L"Port 22 by default. Saving makes no network request.", {left + 22, y + 334, w - 44, 30},
+          c.muted, 13);
 }
 
 inline void button(const DRAWITEMSTRUCT &item, float scale) {
@@ -138,16 +144,20 @@ inline void button(const DRAWITEMSTRUCT &item, float scale) {
     g.ScaleTransform(scale, scale);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-    g.Clear(c.background);
+    g.Clear(item.CtlID == 2 ? c.background : c.panel);
     float w = item.rcItem.right / scale, h = item.rcItem.bottom / scale;
-    bool primary = item.CtlID == 1;
+    bool primary = item.CtlID != 2 && !(item.itemState & ODS_DISABLED);
     Color fill = primary ? c.accent : c.panel;
-    if (item.itemState & (ODS_SELECTED | ODS_DISABLED))
+    if (item.itemState & ODS_SELECTED)
         fill = c.muted;
     panel(g, {3, 3, w - 6, h - 6}, fill, primary ? fill : c.line, 8);
     wchar_t text[32]{};
     GetWindowText(item.hwndItem, text, 32);
-    label(g, text, {0, 0, w, h}, primary ? c.ink : c.text, 14, true, StringAlignmentCenter);
+    label(g, text, {0, 0, w, h},
+          (item.itemState & ODS_DISABLED) ? c.muted
+          : primary                       ? c.ink
+                                          : c.text,
+          14, true, StringAlignmentCenter);
     if (item.itemState & ODS_FOCUS) {
         Pen focus(c.text, 1.5f);
         g.DrawRectangle(&focus, 1.f, 1.f, w - 2, h - 2);
