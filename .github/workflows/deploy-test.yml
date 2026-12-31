@@ -1,0 +1,95 @@
+name: Disposable deployment test
+on:
+  workflow_dispatch:
+    inputs:
+      sample_run:
+        description: Optional completed Build image run for the Nexdock hello sample
+        type: string
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  sample:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: Obtain the public sample archive
+        env:
+          SAMPLE: ${{ inputs.sample_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, pathlib, re, subprocess, zipfile
+          source = "Utkarsh-ily/Nexdock/examples/hello"
+          run = os.environ["SAMPLE"]
+          if run:
+              assert re.fullmatch("[1-9][0-9]{0,19}", run)
+              def api(path):
+                  return subprocess.check_output(["gh", "api", "repos/Utkarsh-ily/Nexdock/actions/" + path])
+              job = json.loads(api(f"runs/{run}"))
+              assert (job["path"], job["head_branch"], job["event"], job["conclusion"]) == (
+                  ".github/workflows/image.yml", "main", "workflow_dispatch", "success")
+              title, sha = job["display_title"].split("@")
+              assert title == source and re.fullmatch("[a-f0-9]{40}", sha)
+              attempt = job["run_attempt"]
+              item, = [x for x in json.loads(api(f"runs/{run}/artifacts"))["artifacts"]
+                       if x["name"] == f"image-{run}-{attempt}" and not x["expired"]]
+              assert item["size_in_bytes"] < 32*1024*1024
+              pathlib.Path("sample.zip").write_bytes(api(f'artifacts/{item["id"]}/zip'))
+              digest = item["digest"].removeprefix("sha256:")
+          else:
+              import hashlib
+              sha, run, attempt = (os.environ[k] for k in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+              del os.environ["GH_TOKEN"]
+              subprocess.run(["python3", "-I", "tools/build_image.py"], check=True,
+                             env=dict(os.environ, SOURCE=source, REVISION=sha))
+              with zipfile.ZipFile("sample.zip", "w") as archive:
+                  archive.write("image.tar")
+              digest = hashlib.sha256(pathlib.Path("sample.zip").read_bytes()).hexdigest()
+          pathlib.Path("sample.json").write_text(json.dumps([source, sha, run, attempt, digest]))
+          PY
+      - name: Verify delivery, HTTP, retry safety and secret handling
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, http.client, json, pathlib, re, secrets, subprocess
+          source, sha, run, attempt, digest = json.loads(pathlib.Path("sample.json").read_text())
+          data = pathlib.Path("sample.zip").read_bytes()
+          assert hashlib.sha256(data).hexdigest() == digest
+          marker = secrets.token_hex(24).encode()
+          item = b"APP_TEST=" + marker + b" spaces $HOME ; * = end"
+          target = f"{source} {sha} {run}"
+          header = f"DEPLOY1 {target} {attempt} {len(data)} {digest} 2\n".encode()
+          request = header + item + b"\nAPP_OTHER=ok\n" + data
+          def invoke(packet):
+              p = subprocess.run(["/usr/bin/python3", "-I", "-B", "tools/deploy.py"], input=packet,
+                                 capture_output=True, timeout=225)
+              assert marker not in p.stdout + p.stderr and not p.stderr and not p.returncode
+              assert re.fullmatch(rb"[A-Z]+( [0-9]+)?\n", p.stdout)
+              return p.stdout.strip()
+          def docker(*args):
+              p = subprocess.run(["docker", *args], capture_output=True)
+              assert marker not in p.stderr
+              return p.stdout
+          check = f"CHECK1 {target}\n".encode()
+          assert invoke(check) == b"ABSENT"
+          assert invoke(request[:-1]) == b"TRANSFER"
+          result = invoke(request)
+          assert result.startswith(b"LIVE "), result
+          assert invoke(request) == b"EXISTS" and invoke(check) == result
+          client = http.client.HTTPConnection("127.0.0.1", int(result.split()[1]), timeout=3)
+          client.request("GET", "/")
+          response = client.getresponse()
+          assert response.status == 200 and b"Hello from Nexdock" in response.read(4096)
+          name = "nexdock-" + hashlib.sha256(source.encode()).hexdigest()[:24]
+          metadata = docker("inspect", name)
+          assert marker not in metadata and marker not in docker("logs", name)
+          assert json.loads(metadata)[0]["HostConfig"]["LogConfig"]["Type"] == "none"
+          assert item in docker("exec", name, "cat", "/proc/1/environ").split(b"\0")
+          print("HTTP 200, both requests verified, variable delivered literally, no marker in metadata or logs")
+          PY
