@@ -78,7 +78,9 @@ jobs:
               return p.stdout
           check = f"CHECK1 {target}\n".encode()
           assert invoke(check) == b"ABSENT"
+          assert invoke(request.replace(b"APP_OTHER=", b"APP_TEST=")) == b"INVALID"
           assert invoke(request[:-1]) == b"TRANSFER"
+          assert invoke(request[:-1] + bytes([request[-1] ^ 1])) == b"TRANSFER"
           result = invoke(request)
           assert result.startswith(b"LIVE "), result
           assert invoke(request) == b"EXISTS" and invoke(check) == result
@@ -92,5 +94,10 @@ jobs:
           assert json.loads(metadata)[0]["HostConfig"]["LogConfig"]["Type"] == "none"
           assert not json.loads(metadata)[0]["HostConfig"]["PortBindings"]
           assert item in docker("exec", name, "cat", "/proc/1/environ").split(b"\0")
+          assert invoke(f"CHECK1 {source} {sha} 1\n".encode()) == b"CONFLICT"
+          assert docker("rm", "-f", name).strip() == name.encode()
+          assert invoke(check) == b"ABSENT"
+          restarted = invoke(request)
+          assert restarted.startswith(b"LIVE ") and invoke(check) == restarted, restarted
           print("HTTP 200, both requests verified, variable delivered literally, no marker in metadata or logs")
           PY

@@ -107,12 +107,14 @@ def receive(stream, length, digest):
 BOOT = """set -eu
 umask 077
 mkfifo /tmp/nd
-while IFS= read -r pair; do
+exec 3<>/tmp/nd
+while IFS= read -r -t 20 pair <&3; do
     if [ "$pair" = END ]; then
+        exec 3>&-
         exec "$@"
     fi
     export "$pair"
-done </tmp/nd
+done
 exit 1"""
 FEED = 'while [ ! -p /tmp/nd ]; do sleep 0.1; done; cat >/tmp/nd'
 
@@ -140,8 +142,17 @@ def probe(cid, network, tries):
 
 def start(name, release, image, command, values):
     network = name + "-private"
-    net = docker("network", "create", "--internal", network)
-    require(re.fullmatch(HEX, net), "DOCKER")
+    # A stopped --rm container leaves its bridge behind. Only reuse an empty,
+    # internal bridge created for this exact source. Concurrent starts fail closed.
+    net = docker("network", "ls", "-q", "--no-trunc", "--filter", "name=^" + network + "$")
+    created_network = not net
+    if created_network:
+        net = docker("network", "create", "--internal", "--label", "nexdock.app=" + name, network)
+    require(re.fullmatch(HEX, net), "NETWORK")
+    if not created_network:
+        info = json.loads(docker("network", "inspect", net))[0]
+        require(info["Internal"] and info["Driver"] == "bridge" and not info["Containers"]
+                and (info["Labels"] or {}).get("nexdock.app") == name, "NETWORK")
     cid = None
     try:
         created = docker(
@@ -157,9 +168,10 @@ def start(name, release, image, command, values):
         docker("exec", "-i", cid, "/bin/sh", "-c", FEED, data=values, quiet=True)
         return probe(cid, network, 16)
     except BaseException:
-        if cid:
+        if cid and docker("ps", "-aq", "--no-trunc", "--filter", "id=" + cid) == cid:
             docker("rm", "-f", cid, quiet=True)
-        docker("network", "rm", net, quiet=True)
+        if created_network:
+            docker("network", "rm", net, quiet=True)
         raise
 
 
@@ -168,7 +180,8 @@ def request(stream):
     require(len(fields) in (4, 8))
     op, source, revision, run = fields[:4]
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}){1,7}", source)
-            and len(source) <= 160 and re.fullmatch(r"[0-9a-f]{40}", revision) and re.fullmatch(ID, run))
+            and len(source) <= 160 and not source.split("/")[1].lower().endswith(".git")
+            and re.fullmatch(r"[0-9a-f]{40}", revision) and re.fullmatch(ID, run))
     check = op == "CHECK1"
     require((check and len(fields) == 4) or (op == "DEPLOY1" and len(fields) == 8))
     name = "nexdock-" + hashlib.sha256(source.encode()).hexdigest()[:24]
