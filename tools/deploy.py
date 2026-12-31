@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -53,7 +54,9 @@ def docker(*args, data=None, timeout=8, quiet=False):
         env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}, cwd="/",
         stdin=subprocess.DEVNULL if data is None else None, input=data,
         stdout=subprocess.DEVNULL if quiet else subprocess.PIPE,
-        stderr=subprocess.DEVNULL, check=True, timeout=timeout)
+        stderr=subprocess.DEVNULL, timeout=timeout)
+    require(not result.returncode, {"run": "START", "image": "LOAD", "network": "NETWORK",
+                                    "exec": "INJECT", "inspect": "INSPECT"}.get(args[0], "DOCKER"))
     return "" if quiet else result.stdout.decode("ascii").strip()
 
 
@@ -114,18 +117,19 @@ exit 1"""
 FEED = 'while [ ! -p /tmp/nd ]; do sleep 0.1; done; cat >/tmp/nd'
 
 
-def probe(cid, tries):
+def probe(cid, network, tries):
+    networks = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", cid))
+    require(list(networks) == [network], "NETWORK")
+    address = ipaddress.IPv4Address(networks[network]["IPAddress"])
+    require(any(address in ipaddress.ip_network(prefix)
+                for prefix in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "NETWORK")
     for _ in range(tries):
         try:
-            address = docker("port", cid, "8080/tcp")
-            require(re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", address), "HTTP")
-            port = int(address.split(":")[1])
-            require(1024 <= port <= 65535, "HTTP")
-            client = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+            client = http.client.HTTPConnection(str(address), 8080, timeout=1)
             try:
                 client.request("GET", "/")
                 if 200 <= client.getresponse().status < 300:
-                    return f"LIVE {port}"
+                    return f"LIVE {address}"
             finally:
                 client.close()
         except (OSError, http.client.HTTPException):
@@ -146,12 +150,12 @@ def start(name, release, image, command, values):
             "--log-driver=none", "--no-healthcheck", "--read-only", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--user=65534:65534", "--ulimit", "core=0",
             "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=1m,mode=1777", "--pids-limit=64",
-            "--memory=128m", "--memory-swap=128m", "--cpus=0.5", "--publish", "127.0.0.1::8080",
+            "--memory=128m", "--memory-swap=128m", "--cpus=0.5",
             "--entrypoint", "/bin/sh", image, "-c", BOOT, "nd", *command, timeout=15)
         require(re.fullmatch(HEX, created), "DOCKER")
         cid = created
         docker("exec", "-i", cid, "/bin/sh", "-c", FEED, data=values, quiet=True)
-        return probe(cid, 16)
+        return probe(cid, network, 16)
     except BaseException:
         if cid:
             docker("rm", "-f", cid, quiet=True)
@@ -182,7 +186,7 @@ def request(stream):
         active = docker("inspect", "--format", '{{index .Config.Labels "nexdock.release"}}', cid)
         require(active == release, "CONFLICT")
         require(check, "EXISTS")
-        return probe(cid, 2)
+        return probe(cid, name + "-private", 2)
     require(not check, "ABSENT")
     tag = f"nexdock/build:{release}-{attempt}"
     with receive(stream, int(size), digest) as path:

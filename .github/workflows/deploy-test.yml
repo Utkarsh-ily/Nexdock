@@ -70,7 +70,7 @@ jobs:
               p = subprocess.run(["/usr/bin/python3", "-I", "-B", "tools/deploy.py"], input=packet,
                                  capture_output=True, timeout=225)
               assert marker not in p.stdout + p.stderr and not p.stderr and not p.returncode
-              assert re.fullmatch(rb"[A-Z]+( [0-9]+)?\n", p.stdout)
+              assert re.fullmatch(rb"[A-Z]+( [0-9.]+)?\n", p.stdout)
               return p.stdout.strip()
           def docker(*args):
               p = subprocess.run(["docker", *args], capture_output=True)
@@ -82,7 +82,7 @@ jobs:
           result = invoke(request)
           assert result.startswith(b"LIVE "), result
           assert invoke(request) == b"EXISTS" and invoke(check) == result
-          client = http.client.HTTPConnection("127.0.0.1", int(result.split()[1]), timeout=3)
+          client = http.client.HTTPConnection(result.split()[1].decode(), 8080, timeout=3)
           client.request("GET", "/")
           response = client.getresponse()
           assert response.status == 200 and b"Hello from Nexdock" in response.read(4096)
@@ -90,6 +90,7 @@ jobs:
           metadata = docker("inspect", name)
           assert marker not in metadata and marker not in docker("logs", name)
           assert json.loads(metadata)[0]["HostConfig"]["LogConfig"]["Type"] == "none"
+          assert not json.loads(metadata)[0]["HostConfig"]["PortBindings"]
           assert item in docker("exec", name, "cat", "/proc/1/environ").split(b"\0")
           print("HTTP 200, both requests verified, variable delivered literally, no marker in metadata or logs")
           PY
