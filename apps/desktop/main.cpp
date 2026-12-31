@@ -11,7 +11,12 @@
 namespace {
 constexpr UINT resultMessage = WM_APP + 1;
 constexpr UINT buildResult = WM_APP + 2;
+constexpr UINT deploymentResult = WM_APP + 3;
 HWND switchPage, source, revision, startBuild, latest, checkBuild, logs;
+HWND deployPage, checkApp, launchApp, fields[4];
+bool deployingPage = false;
+deploy::Result deployment{deploy::Code::Ready}, completed{};
+deploy::Variables variables;
 bool buildingPage = false;
 builds::Run displayed, incoming;
 HWND save, theme, summary, address, test, picker, add, removeProfile, refresh;
@@ -92,14 +97,40 @@ void updateReadings(HWND window) {
     InvalidateRect(window, nullptr, FALSE);
 }
 
+std::wstring targetServer() {
+    return hasSelection() && state != Status::StorageError && input() == saved.profiles[selected]
+        ? saved.profiles[selected] : L"";
+}
+
+void showDeployment(HWND window) {
+    const bool available = displayed.state == builds::State::Succeeded && !targetServer().empty();
+    const bool ready = available && !worker.joinable();
+    for (auto control : fields)
+        EnableWindow(control, ready);
+    EnableWindow(checkApp, ready);
+    EnableWindow(launchApp, ready && deployment.code != deploy::Code::Live);
+    auto info = ui::deploymentMessage(deployment.code);
+    auto text = std::wstring(info.title) + L". " + info.hint + L" " + deployment.address;
+    if (available)
+        text += L" " + targetServer() + L" Run " + displayed.id + L" " + displayed.source + L" " + displayed.revision;
+    SetWindowText(summary, text.c_str());
+    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, summary, OBJID_CLIENT, CHILDID_SELF);
+    InvalidateRect(window, nullptr, FALSE);
+}
+
 void showBuild(HWND window) {
     const bool busy = worker.joinable();
+    EnableWindow(deployPage, !busy);
+    EnableWindow(switchPage, !busy);
+    EnableWindow(theme, !busy);
+    if (deployingPage) {
+        showDeployment(window);
+        return;
+    }
     const bool hasRun = builds::validId(displayed.id);
     const bool active = displayed.state == builds::State::Queued ||
                         displayed.state == builds::State::Unsaved ||
                         displayed.state == builds::State::Running;
-    EnableWindow(switchPage, !busy);
-    EnableWindow(theme, !busy);
     for (auto control : {source, revision, latest})
         EnableWindow(control, !busy);
     EnableWindow(startBuild, !busy && !active);
@@ -176,16 +207,114 @@ void show(HWND window, Status next) {
     updateReadings(window);
 }
 
-void changePage(HWND window) {
-    buildingPage = !buildingPage;
+HWND makeButton(HWND window, const wchar_t *text, INT_PTR id) {
+    return CreateWindow(L"BUTTON", text, WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0,
+                        window, reinterpret_cast<HMENU>(id), nullptr, nullptr);
+}
+
+// A server-only session never needs these controls.
+void createBuildControls(HWND window) {
+    auto edit = [&](const wchar_t *label, INT_PTR id, int limit, DWORD style = 0) {
+        CreateWindow(L"STATIC", label, WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 0, 0, window,
+                     reinterpret_cast<HMENU>(id + 10), nullptr, nullptr);
+        auto field = CreateWindow(L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL | style, 0, 0, 0, 0,
+                                  window, reinterpret_cast<HMENU>(id), nullptr, nullptr);
+        SendMessage(field, EM_SETLIMITTEXT, limit + 1, 0);
+        SendMessage(field, WM_SETFONT, reinterpret_cast<WPARAM>(inputFont), TRUE);
+        return field;
+    };
+    source = edit(L"Public GitHub source", 12, 160);
+    revision = edit(L"Commit SHA", 13, 40);
+    startBuild = makeButton(window, L"Build image", 14);
+    latest = makeButton(window, L"Latest run", 15);
+    checkBuild = makeButton(window, L"Refresh", 16);
+    logs = makeButton(window, L"Logs & image", 17);
+    deployPage = makeButton(window, L"Deploy", 18);
+    fields[0] = edit(L"First APP_ variable name", 30, 63);
+    fields[1] = edit(L"First value", 31, 256, ES_PASSWORD);
+    fields[2] = edit(L"Second APP_ variable name", 32, 63);
+    fields[3] = edit(L"Second value", 33, 256, ES_PASSWORD);
+    checkApp = makeButton(window, L"Check status", 19);
+    launchApp = makeButton(window, L"Review deploy", 20);
+    RECT area;
+    GetClientRect(window, &area);
+    layout(window, area.right, area.bottom);
+}
+
+void clearFields() {
+    for (auto field : fields) {
+        SetWindowText(field, L"");
+        SendMessage(field, EM_EMPTYUNDOBUFFER, 0, 0);
+    }
+}
+
+void changePage(HWND window, bool buildsPage, bool deployView = false) {
+    if (!source)
+        createBuildControls(window);
+    buildingPage = buildsPage;
+    deployingPage = deployView;
     KillTimer(window, staleTimer);
+    clearFields();
+    ShowWindow(deployPage, buildingPage ? SW_SHOWNA : SW_HIDE);
+    SetWindowText(deployPage, deployingPage ? L"Builds" : L"Deploy");
+    for (auto field : fields)
+        ShowWindow(field, deployingPage ? SW_SHOWNA : SW_HIDE);
+    for (auto control : {checkApp, launchApp})
+        ShowWindow(control, deployingPage ? SW_SHOWNA : SW_HIDE);
+    deployment = {displayed.state != builds::State::Succeeded ? deploy::Code::NoBuild
+                  : targetServer().empty() ? deploy::Code::NoTarget : deploy::Code::Ready};
     for (auto control : {source, revision, startBuild, latest, checkBuild, logs})
-        ShowWindow(control, buildingPage ? SW_SHOWNA : SW_HIDE);
+        ShowWindow(control, buildingPage && !deployingPage ? SW_SHOWNA : SW_HIDE);
     for (auto control : {address, save, test, add, removeProfile, picker, refresh})
         ShowWindow(control, buildingPage ? SW_HIDE : SW_SHOWNA);
     SetWindowText(switchPage, buildingPage ? L"Servers" : L"Builds");
     show(window, state);
-    SetFocus(buildingPage ? source : address);
+    SetFocus(deployingPage ? (IsWindowEnabled(fields[0]) ? fields[0] : deployPage)
+                           : buildingPage ? source : address);
+}
+
+void requestDeployment(HWND window, bool start) {
+    const auto target = targetServer();
+    if (target.empty() || displayed.state != builds::State::Succeeded)
+        return;
+    if (start) {
+        variables.clear();
+        for (int i : {0, 2}) {
+            wchar_t value[258]{};
+            GetWindowText(fields[i + 1], value, 258);
+            bool ok = variables.add(input(fields[i]), value);
+            SecureZeroMemory(value, sizeof value);
+            if (!ok) {
+                variables.clear();
+                deployment = {deploy::Code::Invalid};
+                showDeployment(window);
+                SetFocus(fields[i]);
+                return;
+            }
+        }
+        const auto prompt = L"Start this image on " + target + L"?\n\n" + displayed.source +
+            L"\n" + displayed.revision + L"\nRun #" + displayed.id + L"\n\nThe app will receive " +
+            std::to_wstring(variables.count) + L" variable(s). Only deploy code you trust.\n"
+            L"The server will load the image and create a private Docker network. No host port is published.";
+        if (MessageBox(window, prompt.c_str(), L"Confirm deployment",
+                       MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) {
+            variables.clear();
+            return;
+        }
+        clearFields();
+    }
+    deployment = {start ? deploy::Code::Deploying : deploy::Code::Checking};
+    worker = std::thread([window, target, start, image = displayed] {
+        local::Settings record;
+        record.lastBuild = image.id;
+        if (start && !local::sync(local::Action::SaveBuild, record))
+            completed = {deploy::Code::Storage};
+        else
+            completed = deploy::request(image, target, start ? &variables : nullptr);
+        variables.clear();
+        PostMessage(window, deploymentResult, 0, 0);
+    });
+    showBuild(window);
 }
 
 // The worker owns pending until the UI thread joins it on completion.
@@ -255,12 +384,19 @@ void layout(HWND window, int width, int height) {
     };
     place(theme, width / d - 146, 13, 117, 44);
     place(switchPage, width / d - 254, 13, 100, 44);
-    place(source, left + 33, y + 101, w - 66, 24);
-    place(revision, left + 33, y + 186, w - 66, 24);
-    place(startBuild, left + w - 172, y + 231, 153, 50);
-    place(latest, left + w - 375, y + 406, 112, 50);
-    place(checkBuild, left + w - 258, y + 406, 95, 50);
-    place(logs, left + w - 158, y + 406, 139, 50);
+    if (source) {
+        place(deployPage, width / d - 362, 13, 100, 44);
+        for (int i = 0; i < 4; ++i)
+            place(fields[i], left + (i % 2 ? 276 : 33), y + 170 + (i / 2) * 59.f, i % 2 ? w - 309 : 208.f, 24);
+        place(checkApp, left + w - 309, y + 406, 132, 50);
+        place(launchApp, left + w - 172, y + 406, 153, 50);
+        place(source, left + 33, y + 101, w - 66, 24);
+        place(revision, left + 33, y + 186, w - 66, 24);
+        place(startBuild, left + w - 172, y + 231, 153, 50);
+        place(latest, left + w - 375, y + 406, 112, 50);
+        place(checkBuild, left + w - 258, y + 406, 95, 50);
+        place(logs, left + w - 158, y + 406, 139, 50);
+    }
     place(refresh, left + w - 172, y + 19, 153, 50);
     if (hasSelection())
         y += 42;
@@ -277,8 +413,12 @@ void layout(HWND window, int width, int height) {
                                L"Segoe UI");
         SendMessage(address, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         SendMessage(picker, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-        SendMessage(source, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-        SendMessage(revision, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        if (source) {
+            SendMessage(source, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            SendMessage(revision, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            for (auto field : fields)
+                SendMessage(field, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        }
         DeleteObject(inputFont);
         inputFont = font;
     }
@@ -299,7 +439,9 @@ void paint(HWND window, HDC target) {
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
         ui::header(g, r.right / dpi);
-        if (buildingPage)
+        if (deployingPage)
+            ui::deploymentPage(g, r.right / dpi, r.bottom / dpi, displayed, targetServer(), deployment, fields);
+        else if (buildingPage)
             ui::buildPage(g, r.right / dpi, r.bottom / dpi, displayed, worker.joinable(),
                           GetFocus() == source, GetFocus() == revision);
         else
@@ -316,8 +458,9 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_CREATE: {
         auto button = [&](const wchar_t *text, INT_PTR id) {
-            return CreateWindow(L"BUTTON", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0,
-                                0, window, reinterpret_cast<HMENU>(id), nullptr, nullptr);
+            auto control = makeButton(window, text, id);
+            ShowWindow(control, SW_SHOWNA);
+            return control;
         };
         theme = button(L"Light mode", 2);
         switchPage = button(L"Builds", 11);
@@ -336,22 +479,6 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         save = button(L"Save", 1);
         test = button(L"Test connection", 5);
         refresh = button(L"Refresh metrics", 10);
-        auto edit = [&](const wchar_t *label, INT_PTR id, int limit) {
-            CreateWindow(L"STATIC", label, WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 0, 0, window,
-                         reinterpret_cast<HMENU>(id + 10), nullptr, nullptr);
-            auto field = CreateWindow(L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0, 0,
-                                      window, reinterpret_cast<HMENU>(id), nullptr, nullptr);
-            SendMessage(field, EM_SETLIMITTEXT, limit + 1, 0);
-            return field;
-        };
-        source = edit(L"Public GitHub source", 12, 160);
-        revision = edit(L"Commit SHA", 13, 40);
-        startBuild = button(L"Build image", 14);
-        latest = button(L"Latest run", 15);
-        checkBuild = button(L"Refresh", 16);
-        logs = button(L"Logs & image", 17);
-        for (auto control : {startBuild, latest, checkBuild, logs})
-            ShowWindow(control, SW_HIDE);
         applyTheme(window, true);
         run(window, local::Action::Load);
         return 0;
@@ -392,14 +519,30 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_COMMAND:
         if (!worker.joinable() && LOWORD(w) == 11 && HIWORD(w) == BN_CLICKED && IsWindowEnabled(switchPage)) {
-            changePage(window);
+            changePage(window, !buildingPage);
             return 0;
         }
         if (buildingPage && LOWORD(w) != 2) {
+            if (deployingPage && !worker.joinable() && HIWORD(w) == EN_CHANGE &&
+                LOWORD(w) >= 30 && LOWORD(w) <= 33 && deployment.code == deploy::Code::Invalid) {
+                deployment = {deploy::Code::Ready};
+                showDeployment(window);
+            }
             if (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS)
                 InvalidateRect(window, nullptr, FALSE);
             if (worker.joinable() || HIWORD(w) != BN_CLICKED)
                 return 0;
+            if (LOWORD(w) == 18) {
+                changePage(window, true, !deployingPage);
+                return 0;
+            }
+            if (deployingPage) {
+                if (LOWORD(w) == 19 && IsWindowEnabled(checkApp))
+                    requestDeployment(window, false);
+                if (LOWORD(w) == 20 && IsWindowEnabled(launchApp))
+                    requestDeployment(window, true);
+                return 0;
+            }
             if (LOWORD(w) == 14 && IsWindowEnabled(startBuild))
                 requestBuild(window, builds::Action::Start);
             if (LOWORD(w) == 15)
@@ -455,6 +598,18 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
                 show(window, state == Status::ConfirmRemove ? Status::Saved : Status::ConfirmRemove);
         }
         return 0;
+    case deploymentResult:
+        if (!worker.joinable())
+            return 0;
+        worker.join();
+        if (closing) {
+            DestroyWindow(window);
+            return 0;
+        }
+        deployment = std::move(completed);
+        showBuild(window);
+        SetFocus(checkApp);
+        return 0;
     case buildResult:
         if (!worker.joinable())
             return 0;
@@ -504,6 +659,8 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         show(window, pending.result);
         return 0;
     case WM_CLOSE:
+        if (deployingPage)
+            clearFields();
         if (worker.joinable()) {
             closing = true;
             ShowWindow(window, SW_HIDE);
@@ -521,7 +678,7 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         paint(window, reinterpret_cast<HDC>(w));
         return 0;
     case WM_DRAWITEM:
-        if (w != 3 && w != 6 && w != 22 && w != 23)
+        if (w != 3 && w != 6 && w != 22 && w != 23 && !(w >= 40 && w <= 43))
             ui::button(*reinterpret_cast<DRAWITEMSTRUCT *>(l), scale(window));
         return TRUE;
     case WM_DESTROY:
@@ -562,7 +719,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
         }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && msg.hwnd != window &&
             msg.hwnd != picker) {
-            if (msg.hwnd == source || msg.hwnd == revision)
+            if (deployingPage && GetDlgCtrlID(msg.hwnd) >= 30 && GetDlgCtrlID(msg.hwnd) <= 33)
+                SetFocus(msg.hwnd == fields[3] ? launchApp : fields[GetDlgCtrlID(msg.hwnd) - 29]);
+            else if (msg.hwnd == source || msg.hwnd == revision)
                 SetFocus(msg.hwnd == source ? revision : startBuild);
             else
                 SendMessage(msg.hwnd == address ? save : msg.hwnd, BM_CLICK, 0, 0);

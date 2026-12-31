@@ -1,5 +1,29 @@
 # Windows release measurements
 
+## Milestone 6 — Private deployment
+
+Measured on 2026-12-31 in the Windows working tree based on `69e0637`. The x64 executable is 316,416 bytes (309 KiB), up 67 KiB from milestone 5 for the embedded operation, process handling, validation and deployment view. SHA-256 is `F3D58641E073E73D1FF27E1C07DE5283CCF1A04E064FD981975A07E4C80AB5F2`. Distribution and installation require only this unsigned executable. Deployment uses the existing Windows OpenSSH and GitHub CLI clients on demand.
+
+The machine ran Windows 11 Home Single Language build 26300 on an Intel Core i5-12450H with 8,020,484 KiB of visible RAM and My Custom Plan 1. Used the same [release procedure](#reproduce), PowerShell test harness and MSVC 14.51 x64 tools. Built with `.\apps\desktop\build.ps1`, ran `.\tests\desktop.ps1 -Screenshot`, then compared the milestone 5 client rebuilt from `1b66d5c` using `-Benchmark -LaunchOnly` with the milestone 6 release using `-Benchmark`. Each ran in its own PowerShell process and isolated local profile.
+
+| Five launches, median / slowest | Responsive window | Local workspace | Theme change |
+|---|---:|---:|---:|
+| Milestone 5, initial pair | 74.4 / 94.8 ms | 94.1 / 97.0 ms | 61.0 / 63.3 ms |
+| Milestone 6, controls created at launch | 114.6 / 215.8 ms | 135.2 / 268.4 ms | 114.5 / 137.4 ms |
+| Milestone 5, final pair | 127.3 / 147.6 ms | 148.4 / 192.4 ms | 139.4 / 200.9 ms |
+| Milestone 6, controls created on first use | 102.2 / 112.7 ms | 122.1 / 131.1 ms | 148.5 / 210.7 ms |
+
+The initial regression prompted moving control creation and layout off the server-only launch path. In the final pair median launch was 25.1 ms faster, workspace load was 26.3 ms faster and theme redraw was 9.1 ms slower. The same milestone 5 client varied considerably between pairs. These short runs cannot isolate a speedup or the cause of the remaining theme latency. The first observed offline smoke launch was 158.2 ms. This was not a cold reboot.
+
+| Final release, 60 one-second samples after settling | Visible | Minimized |
+|---|---:|---:|
+| Average CPU as a share of machine capacity | 0.0000% | 0.0000% |
+| Total working set, median / peak | 17.875 / 18.141 MiB | 17.717 / 17.758 MiB |
+| Private working set, median / peak | 2.113 / 2.379 MiB | 2.068 / 2.109 MiB |
+| Process read and write bytes | 0 | 0 |
+
+The visible median total working set rose 1.062 MiB from the recorded milestone 5 release. Other tests overlapped sampling. Windows can trim private pages. Zero CPU means no increase detected by the process counters. No GitHub or SSH worker runs at idle. A separate loopback test measured five window probes during SSH at 0.14 ms median and 0.60 ms slowest. The deployment fixture checked close during transfer, explicit status after restart and the exact request count. The hosted test ran the actual container separately. Network and disk counters were not separated. Transfer peak memory, long-term growth, remote CPU, continuous log streaming and reboot behavior remain unmeasured.
+
 ## Milestone 5 — Public GitHub image builds
 
 Measured on 2026-12-30 from the staged desktop changes based on `59db6c9` on the same Windows 11 machine, toolchain and power plan as milestone 4. The unsigned standalone executable is 247,808 bytes (242 KiB), up 34.5 KiB for the new view, request handling and saved run ID. SHA-256 is `1BC66B04CFFFB421194DCB64C9BCAE92722E5A3F6EEDBF2796A21001BB0A7B9C`. GitHub CLI 2.102.0 was used only for build requests and status. No Docker engine or permanent helper runs on the desktop.

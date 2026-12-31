@@ -92,14 +92,14 @@ inline std::vector<std::wstring> sshArguments(const Server &s, Remote action = R
             action == Remote::Metrics ? metrics::command : L"true"};
 }
 
-// Only stdout and NUL cross the process boundary. Keep stderr out of the UI and logs.
+// Explicit handle list. Only the deployment client supplies an input pipe.
 struct Output {
     HANDLE read = nullptr, write = nullptr, sink = INVALID_HANDLE_VALUE;
-    HANDLE inherited[2]{};
+    HANDLE inherited[3]{};
     LPPROC_THREAD_ATTRIBUTE_LIST attributes = nullptr;
     std::vector<BYTE> storage;
 
-    bool prepare(STARTUPINFOEX &start) {
+    bool prepare(STARTUPINFOEX &start, HANDLE input = nullptr) {
         SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
         if (!CreatePipe(&read, &write, &security, 4096) ||
             !SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0))
@@ -119,11 +119,13 @@ struct Output {
         si.cb = sizeof(start);
         si.dwFlags = STARTF_USESTDHANDLES;
         si.hStdOutput = write;
-        si.hStdInput = si.hStdError = sink;
+        si.hStdInput = input ? input : sink;
+        si.hStdError = sink;
         inherited[0] = write;
         inherited[1] = sink;
+        inherited[2] = input;
         return UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
-                                         sizeof(inherited), nullptr, nullptr) != FALSE;
+                                         sizeof(HANDLE) * (input ? 3 : 2), nullptr, nullptr) != FALSE;
     }
     ~Output() {
         if (attributes)

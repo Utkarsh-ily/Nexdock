@@ -1,6 +1,7 @@
 #pragma once
 #include <gdiplus.h>
 #include <string>
+#include "deploy.h"
 
 namespace ui {
 using namespace Gdiplus;
@@ -229,6 +230,67 @@ inline void buildPage(Graphics &g, float width, float height, const builds::Run 
     }
 }
 
+inline Message deploymentMessage(deploy::Code code) {
+    using Code = deploy::Code;
+    switch (code) {
+    case Code::NoBuild: return {L"Choose a successful build", L"Open Builds and refresh a completed image run."};
+    case Code::NoTarget: return {L"Choose a saved server", L"Open Servers, select a profile and save any edits."};
+    case Code::Checking: return {L"Checking the app", L"Requesting a fresh HTTP response over SSH."};
+    case Code::Deploying: return {L"Deploying the image", L"Verifying the artifact, starting the app and checking HTTP."};
+    case Code::Invalid: return {L"Check the variables", L"Use unique APP_ names with uppercase letters, digits or underscores. Values need 1–256 printable ASCII characters."};
+    case Code::Storage: return {L"Could not save the run", L"Check local storage before deploying."};
+    case Code::Artifact: return {L"Image unavailable", L"Check GitHub access and refresh the run. Rebuild expired images."};
+    case Code::Ssh: return {L"Status unknown", L"Check SSH trust, the Windows agent and Python 3 on the server."};
+    case Code::Timeout: return {L"Request timed out", L"Check status before retrying. The app may have started."};
+    case Code::Docker: return {L"Docker unavailable", L"Check Docker Engine 28 or later and access to its local socket."};
+    case Code::Image: return {L"Image rejected", L"Rebuild a Linux x64 image with a startup command and no volumes."};
+    case Code::Transfer: return {L"Transfer failed", L"Check the network and artifact integrity. Check status before retrying."};
+    case Code::Network: return {L"Private network unavailable", L"Check the Docker bridge and available private IPv4 ranges."};
+    case Code::Start: return {L"Startup failed", L"Check the server resources and image compatibility."};
+    case Code::Inject: return {L"Startup interrupted", L"Check that the image includes /bin/sh, mkfifo, sleep and cat."};
+    case Code::Http: return {L"No successful HTTP response", L"Check that the app serves / on port 8080 and returns a 2xx response."};
+    case Code::Conflict: return {L"Another release exists", L"The existing app was left in place. Select its build to check it."};
+    case Code::Exists: return {L"Run already deployed", L"Variables are unchanged. Check status for the current address."};
+    case Code::Absent: return {L"No deployment found", L"This server has no container for the selected source."};
+    case Code::Live: return {L"App responded", L"HTTP check passed on the server’s private Docker network."};
+    default: return {L"Ready to review", L"Only give values to trusted apps. The app receives them in memory."};
+    }
+}
+
+inline void deploymentPage(Graphics &g, float width, float height, const builds::Run &run,
+                           const std::wstring &target, const deploy::Result &result, HWND *fields) {
+    const auto &c = colors;
+    const float x = contentLeft(width), w = width - 2 * x, y = contentTop(height);
+    label(g, L"Deploy an image", {x, y - 6, 300, 40}, c.text, 26, true);
+    label(g, L"Private network   /   Port 8080", {x + w - 275, y - 3, 275, 40}, c.muted, 14,
+          false, StringAlignmentFar);
+    panel(g, {x, y + 47, w, 252}, c.panel, c.line);
+    auto shorten = [](std::wstring value) {
+        return value.size() > 41 ? value.substr(0, 19) + L"…" + value.substr(value.size() - 20) : value;
+    };
+    label(g, L"Server", {x + 22, y + 58, 76, 27}, c.muted, 14);
+    label(g, target.empty() ? L"No saved selection" : shorten(target).c_str(),
+          {x + 100, y + 58, w - 122, 27}, c.text, 15, true);
+    label(g, L"Image", {x + 22, y + 87, 76, 27}, c.muted, 14);
+    auto image = run.state == builds::State::Succeeded ? shorten(run.source) + L"   /   " +
+                 run.revision.substr(0, 12) : L"No successful run selected";
+    label(g, image.c_str(), {x + 100, y + 87, w - 122, 27}, c.text, 14);
+    label(g, L"Name   /   APP_ prefix", {x + 22, y + 126, 225, 25}, c.muted, 14, true);
+    label(g, L"Value   /   Optional, never saved", {x + 265, y + 126, w - 287, 25}, c.muted, 14, true);
+    for (int i = 0; i < 4; ++i)
+        panel(g, {x + (i % 2 ? 265 : 22), y + 160 + (i / 2) * 59.f, i % 2 ? w - 287 : 230.f, 43},
+              c.background, GetFocus() == fields[i] ? c.accent : c.line, 7);
+    panel(g, {x, y + 316, w, 151}, c.panel, c.line);
+    auto info = deploymentMessage(result.code);
+    auto title = std::wstring(info.title);
+    if (!result.address.empty())
+        title += L"   /   " + result.address;
+    label(g, title.c_str(), {x + 22, y + 327, w - 44, 35}, c.text, 20, true);
+    label(g, info.hint, {x + 22, y + 361, w - 44, 41}, c.muted, 14);
+    if (run.state == builds::State::Succeeded)
+        label(g, (L"Run #" + run.id).c_str(), {x + 22, y + 409, w - 340, 44}, c.accent, 14, true);
+}
+
 inline void dashboard(Graphics &g, float width, float height, Status state, bool focused, size_t count,
                       bool selected, const Readings &data) {
     const auto &c = colors;
@@ -278,9 +340,9 @@ inline void button(const DRAWITEMSTRUCT &item, float scale) {
     g.ScaleTransform(scale, scale);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-    g.Clear(item.CtlID == 2 || item.CtlID == 11 ? c.background : c.panel);
+    g.Clear(item.CtlID == 2 || item.CtlID == 11 || item.CtlID == 18 ? c.background : c.panel);
     float w = item.rcItem.right / scale, h = item.rcItem.bottom / scale;
-    bool primary = (item.CtlID == 1 || item.CtlID == 10 || item.CtlID == 14) &&
+    bool primary = (item.CtlID == 1 || item.CtlID == 10 || item.CtlID == 14 || item.CtlID == 20) &&
                    !(item.itemState & ODS_DISABLED);
     Color fill = primary ? c.accent : c.panel;
     if (item.itemState & ODS_SELECTED)

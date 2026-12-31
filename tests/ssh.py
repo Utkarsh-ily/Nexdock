@@ -1,5 +1,6 @@
 """Run the desktop check against a disposable loopback SSH server."""
 import asyncio
+import base64
 import subprocess
 import tempfile
 from pathlib import Path
@@ -17,6 +18,12 @@ SAMPLE = (
 
 
 async def exercise(folder):
+    encoded = base64.b64encode((Path(__file__).parents[1] / "tools/deploy.py").read_bytes()).decode()
+    deploy = f"""/usr/bin/python3 -I -B -c 'import base64;exec(base64.b64decode("{encoded}"))'"""
+    target = "example/repo " + "a" * 40 + " 42"
+    payload = "\0" * 8000 + "\n" + "\0" * 8383
+    packets = iter([f"DEPLOY1 {target} 1 16384 " + "c" * 64 +
+                    " 1\nAPP_TEST=synthetic-marker $x ; & =\n" + payload, f"CHECK1 {target}\n"])
     host = asyncssh.generate_private_key("ssh-ed25519")
     other = asyncssh.generate_private_key("ssh-ed25519")
     client = asyncssh.generate_private_key("ssh-ed25519")
@@ -53,8 +60,18 @@ async def exercise(folder):
             return allowed
 
     async def handle(process):
-        events.append(process.command)
-        if process.command == METRICS:
+        events.append("deployment" if process.command == deploy else
+                      process.command if process.command in ("true", METRICS) else "unexpected")
+        if process.command == deploy:
+            packet = await process.stdin.read()
+            if packet != next(packets):
+                events.append("incorrect packet")
+                process.exit(1)
+                return
+            await asyncio.sleep(0.5)
+            process.stdout.write("LIVE 172.18.0.2\n")
+            process.exit(0)
+        elif process.command == METRICS:
             if events.count(METRICS) == 1:
                 await asyncio.sleep(1)
             process.stdout.write(next(replies))
@@ -81,6 +98,17 @@ async def exercise(folder):
             if trusted is host:
                 expected += ["auth", "key"]
             success = trusted is host and allowed
+            if success:
+                app = await asyncio.create_subprocess_exec(
+                    "powershell.exe", "-NoProfile", "-File", str(Path(__file__).with_name("desktop.ps1")),
+                    "-Fixture", str(folder), "-Port", str(port), "-ExpectAccess", "-DeploymentFixture",
+                    "-Screenshot")
+                result = await app.wait()
+                stages = [e for i, e in enumerate(events) if e != "key" or events[i-1] != "key"]
+                if result or stages != (expected + ["deployment"]) * 2:
+                    raise RuntimeError(f"Deployment fixture failed, desktop exit {result}, stages {stages}")
+                print("Passed: SSH delivery, close during transfer, reopen and explicit status", flush=True)
+                events.clear()
             replies = iter([SAMPLE, SAMPLE, "cpu 0\n", SAMPLE + " " * 513,
                             SAMPLE.replace("4000", "6000"), SAMPLE])
             if success:

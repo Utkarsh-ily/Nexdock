@@ -95,6 +95,43 @@ inline bool parse(Run &run, Action action, const std::wstring &line) {
     return true;
 }
 
+inline State capture(const std::wstring &exe, const std::vector<std::wstring> &args, std::wstring &result) {
+    std::wstring line;
+    for (const auto &arg : args) {
+        if (!line.empty())
+            line += L' ';
+        line += arg;
+    }
+    Output output;
+    STARTUPINFOEX start{};
+    PROCESS_INFORMATION process{};
+    wchar_t directory[MAX_PATH];
+    auto size = GetSystemDirectory(directory, MAX_PATH);
+    if (!size || size >= MAX_PATH || !output.prepare(start))
+        return State::Unknown;
+    if (!CreateProcess(exe.c_str(), line.data(), nullptr, nullptr, TRUE,
+                       CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, directory,
+                       &start.StartupInfo, &process)) {
+        return State::Missing;
+    }
+    CloseHandle(process.hThread);
+    DWORD code = 1;
+    if (WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0)
+        GetExitCodeProcess(process.hProcess, &code);
+    else
+        TerminateProcess(process.hProcess, 1);
+    CloseHandle(process.hProcess);
+    char bytes[512];
+    DWORD count = 0, available = 0;
+    if (code || !PeekNamedPipe(output.read, bytes, sizeof bytes, &count, &available, nullptr) ||
+        count != available)
+        return State::Unknown;
+    result.assign(bytes, bytes + count);
+    while (!result.empty() && (result.back() == L'\n' || result.back() == L'\r'))
+        result.pop_back();
+    return State::Succeeded;
+}
+
 // The executable path is fixed and every dynamic argument is validated as one token.
 // CLI diagnostics and arbitrary text never reach the window or a log.
 inline void execute(Run &run, Action action, const std::wstring &exe) {
@@ -120,51 +157,28 @@ inline void execute(Run &run, Action action, const std::wstring &exe) {
                                 L"--jq", std::wstring(latest ? L".[]|" : L"") +
                                 L"[.databaseId,.status,.conclusion,.displayTitle]|@tsv"});
     }
-    std::wstring line;
-    for (const auto &arg : args) {
-        if (!line.empty())
-            line += L' ';
-        line += arg;
-    }
-    run.state = State::Unknown;
-    Output output;
-    STARTUPINFOEX start{};
-    PROCESS_INFORMATION process{};
-    wchar_t directory[MAX_PATH];
-    auto size = GetSystemDirectory(directory, MAX_PATH);
-    if (!size || size >= MAX_PATH || !output.prepare(start))
-        return;
-    if (!CreateProcess(exe.c_str(), line.data(), nullptr, nullptr, TRUE,
-                       CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, directory,
-                       &start.StartupInfo, &process)) {
-        run.state = State::Missing;
-        return;
-    }
-    CloseHandle(process.hThread);
-    DWORD code = 1;
-    if (WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0)
-        GetExitCodeProcess(process.hProcess, &code);
-    else
-        TerminateProcess(process.hProcess, 1);
-    CloseHandle(process.hProcess);
-    char bytes[512];
-    DWORD count = 0, available = 0;
-    if (code || !PeekNamedPipe(output.read, bytes, sizeof bytes, &count, &available, nullptr) ||
-        count != available)
-        return;
-    std::wstring result(bytes, bytes + count);
-    while (!result.empty() && (result.back() == L'\n' || result.back() == L'\r'))
-        result.pop_back();
-    parse(run, action, result);
+    std::wstring result;
+    auto status = capture(exe, args, result);
+    run.state = status == State::Missing ? status : State::Unknown;
+    if (status == State::Succeeded)
+        parse(run, action, result);
+}
+
+inline std::wstring cliPath() {
+    wchar_t path[MAX_PATH];
+#ifdef NEXDOCK_LOOPBACK_TEST
+    auto size = GetModuleFileName(nullptr, path, MAX_PATH);
+    if (!size || size >= MAX_PATH)
+        return {};
+    std::wstring test(path);
+    return test.substr(0, test.rfind(L'\\') + 1) + L"LocalTests.exe";
+#else
+    auto size = GetEnvironmentVariable(L"ProgramFiles", path, MAX_PATH);
+    return size && size < MAX_PATH ? std::wstring(path) + L"\\GitHub CLI\\gh.exe" : L"";
+#endif
 }
 
 inline void request(Run &run, Action action) {
-    wchar_t path[MAX_PATH];
-    auto size = GetEnvironmentVariable(L"ProgramFiles", path, MAX_PATH);
-    if (!size || size >= MAX_PATH) {
-        run.state = State::Missing;
-        return;
-    }
-    execute(run, action, std::wstring(path) + L"\\GitHub CLI\\gh.exe");
+    execute(run, action, cliPath());
 }
 } // namespace builds

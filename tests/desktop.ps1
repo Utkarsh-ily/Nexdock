@@ -1,7 +1,8 @@
 param([switch]$Benchmark,[switch]$LaunchOnly,[switch]$Screenshot,[switch]$Live,[string]$Server,
-      [switch]$HostedSample,
+      [switch]$HostedSample,[switch]$DeploymentFixture,
       [string]$Fixture,[ValidateRange(1,65535)][int]$Port,[switch]$ExpectAccess)
 $ErrorActionPreference = 'Stop'
+if ($DeploymentFixture -and (!$Fixture -or !$ExpectAccess)) { throw 'Deployment tests require the isolated fixture.' }
 if ($HostedSample -and ($env:CI -or $Fixture -or $Live -or $Benchmark -or $LaunchOnly -or $Port -or $ExpectAccess)) {
     throw 'The public GitHub sample must run separately and outside CI.'
 }
@@ -21,6 +22,7 @@ public static class Desktop {
     [DllImport("user32")] public static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32")] public static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32")] public static extern IntPtr GetLastActivePopup(IntPtr hwnd);
     [DllImport("user32")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
     [DllImport("user32")] public static extern bool PostMessage(IntPtr hwnd, int msg, int key, int flags);
     [DllImport("user32")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, int flags);
@@ -114,7 +116,7 @@ function Wait-Ready($Theme, $Timeout = 5000) {
 
 function Assert-Protected {
     $database = [IO.File]::ReadAllBytes("$root\Nexdock\workspace.sqlite3")
-    $pattern = 'example\.invalid|second\.invalid|127\.0\.0\.1'
+    $pattern = 'example\.invalid|second\.invalid|127\.0\.0\.1|synthetic-marker'
     if ([Text.Encoding]::Unicode.GetString($database) -match $pattern -or
         [Text.Encoding]::Unicode.GetString($database,1,$database.Length-1) -match $pattern -or
         [Text.Encoding]::ASCII.GetString($database) -match $pattern) { throw 'Plaintext address found' }
@@ -134,7 +136,7 @@ if ($Fixture) {
     $start.FileName = "$PWD\dist\LoopbackTests.exe"
     $start.WorkingDirectory = $Fixture
 }
-$repeats = if ($Fixture -or $Live) {1} elseif ($Benchmark) {5} else {2}
+$repeats = if ($DeploymentFixture) {2} elseif ($Fixture -or $Live) {1} elseif ($Benchmark) {5} else {2}
 foreach ($run in 1..$repeats) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $app = [Diagnostics.Process]::Start($start)
@@ -230,6 +232,59 @@ foreach ($run in 1..$repeats) {
                 "Recovered and verified build $id."
             }
             continue
+        }
+        if ($DeploymentFixture) {
+            if ($run -eq 1) {
+                [void][Desktop]::SendMessage($address,12,0,"tester@127.0.0.1:$Port")
+                [void][Desktop]::Send($save,245)
+                Wait-Text $summary 'Server saved'
+            }
+            [void][Desktop]::Send([Desktop]::GetDlgItem($window,11),245)
+            if ($run -eq 1) {
+                [void][Desktop]::Send([Desktop]::GetDlgItem($window,15),245)
+            } else {
+                Wait-Text $summary 'Saved run'
+                [void][Desktop]::Send([Desktop]::GetDlgItem($window,16),245)
+            }
+            Wait-Text $summary 'Image built'
+            [void][Desktop]::PostMessage([Desktop]::GetDlgItem($window,18),256,13,0)
+            Wait-Text $summary 'Ready to review'
+            $launchApp = [Desktop]::GetDlgItem($window,20)
+            if ($run -eq 2) {
+                [void][Desktop]::Send([Desktop]::GetDlgItem($window,19),245)
+                Wait-Text $summary 'App responded'
+                Assert-Reading '172\.18\.0\.2:8080'
+                if ([Desktop]::IsWindowEnabled($launchApp)) { throw 'Duplicate deploy enabled' }
+                if ($Screenshot) { Save-ClientImage $window 'deployment-status' }
+                continue
+            }
+            $name = [Desktop]::GetDlgItem($window,30)
+            $value = [Desktop]::GetDlgItem($window,31)
+            [void][Desktop]::SendMessage($name,12,0,'PATH')
+            [void][Desktop]::SendMessage($value,12,0,'synthetic-marker $x ; & =')
+            [void][Desktop]::Send($launchApp,245)
+            Wait-Text $summary 'Check the variables'
+            [void][Desktop]::SendMessage($name,12,0,'APP_TEST')
+            Wait-Text $summary 'Ready to review'
+            [void][Desktop]::SetWindowPos($window,[IntPtr]::Zero,0,0,720,615,6)
+            Start-Sleep -Milliseconds 150
+            if (![Desktop]::SendMessage($value,210,0,$null).ToInt64()) { throw 'Unmasked value' }
+            if ($Screenshot) { Save-ClientImage $window 'deployment-fields' }
+            [void][Desktop]::PostMessage($launchApp,245,0,0)
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                Start-Sleep -Milliseconds 20
+                $popup = [Desktop]::GetLastActivePopup($window)
+            } while ($popup -eq $window -and $clock.ElapsedMilliseconds -lt 5000)
+            if ($popup -eq $window -or [Desktop]::Send($popup,13) -ne 'Confirm deployment') {
+                throw 'Missing deployment confirmation'
+            }
+            [void][Desktop]::PostMessage([Desktop]::GetDlgItem($popup,6),245,0,0)
+            Wait-Text $summary 'Deploying the image'
+            if ([Desktop]::IsWindowEnabled($launchApp) -or [Desktop]::Send($name,13)) {
+                throw 'Form was not cleared and locked'
+            }
+            continue # finally closes the window during transfer, then the second pass reopens it.
         }
         if ($Fixture) {
             # Exercise the selected second profile. The test build refuses any other destination.
@@ -386,6 +441,11 @@ foreach ($run in 1..$repeats) {
                 Wait-Text $summary 'Check the source'
                 if ([Desktop]::IsWindowEnabled([Desktop]::GetDlgItem($window,17))) {throw 'Invalid logs link'}
                 if ($Screenshot) { Save-ClientImage $window 'build-invalid' }
+                [void][Desktop]::Send([Desktop]::GetDlgItem($window,18),245)
+                Wait-Text $summary 'Choose a successful build'
+                foreach ($id in 19,20,30,31,32,33) {
+                    if ([Desktop]::IsWindowEnabled([Desktop]::GetDlgItem($window,$id))) { throw 'Invalid deployment enabled' }
+                }
                 [void][Desktop]::Send($builds,245)
                 Wait-Text $summary $expected
                 [void][Desktop]::PostMessage($theme,256,13,0)

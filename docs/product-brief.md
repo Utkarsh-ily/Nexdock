@@ -87,7 +87,7 @@ The Windows SQLite library maintains a versioned database under the current user
 
 The app invokes Windows OpenSSH only when requested. Use a previously verified host key and an existing SSH agent key. Disable interactive prompts, user-supplied commands and forwarding. The user can check access or read CPU, RAM and root disk usage from an Ubuntu LTS host. Both operations disconnect after completion. Neither installs software or changes the VPS.
 
-### Future deployment work
+### Deployment today
 
 Run builds away from the desktop and its credentials. The user can request a Dockerfile build on a disposable GitHub-hosted runner and retrieve a short-lived image artifact. Treat source, Dockerfiles, scripts and dependency hooks as untrusted. The desktop never executes the resulting image. A connectivity check grants no ongoing authorization to run jobs.
 
@@ -102,7 +102,9 @@ Run builds away from the desktop and its credentials. The user can request a Doc
 
 **Setup** — Open the executable, choose a theme, save an SSH address and test access when ready. No server is needed for setup. Select a saved Ubuntu LTS server and choose **Refresh metrics** to see a timestamped snapshot.
 
-**Build** — Choose a public GitHub repository and commit, request a build, then check its run and logs. The desktop retains the last submitted run ID for manual refresh. Deployment to a VPS is planned separately.
+**Build** — Choose a public GitHub repository and commit, request a build, then check its run and logs. The desktop retains the last submitted or deployment-selected run ID for manual refresh.
+
+**Deploy** — Review a successful image run and saved server, optionally provide two masked runtime variables and confirm startup. The fixed Ubuntu helper verifies the archive and checks HTTP on a private Docker bridge. A separate status request can check the app after reopening the desktop. Switching releases and public routing are future work.
 
 **Recover** — Select an earlier healthy release, check compatibility and verify the replacement before switching traffic. Application data recovery is separate from rolling back an image.
 
@@ -160,4 +162,4 @@ Prioritise deployment state, current release, server health, logs and clear fail
 
 ## 12. Open decisions
 
-The remaining choices include additional VPS operating systems, build isolation, container runtime, Git providers, proxy, artifact delivery, signing and desktop updates. See the [decision log](decisions.md).
+The remaining choices include additional VPS operating systems, Git providers, proxy, signing and desktop updates. See the [decision log](decisions.md).

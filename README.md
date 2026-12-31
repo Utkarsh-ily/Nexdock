@@ -31,17 +31,29 @@ The **Builds** page uses [GitHub CLI](https://cli.github.com/) in its standard W
 2. Paste a full lowercase commit SHA. For the sample use `b32cfdaa93ba07cb13860f6259b9d91de31f689d`.
 3. Choose **Build image**. The workflow runs on a disposable GitHub-hosted Ubuntu VM. You can close the app after the run number appears.
 4. Choose **Refresh** to check that run, including after restarting Nexdock. **Latest run** retrieves the repository's most recent manual image build, which may belong to another user or lag behind a new request. If submission status is unknown, check GitHub before retrying.
-5. **Logs & image** opens the run in your browser. Download the artifact within three days to obtain `image.tar`. Treat the image as untrusted. Nexdock does not execute it on your PC or deploy it to your VPS.
+5. **Logs & image** opens the run in your browser. Download the artifact within three days to obtain `image.tar`. The build never starts the image on your PC or VPS. Deployment requires a separate confirmation.
 
 The [build policy](tools/build_image.py) accepts one ASCII Dockerfile stage using `scratch`, an Alpine version or a BusyBox version such as `busybox:1.37.0`. Supported instructions after FROM are COPY, WORKDIR, RUN, CMD, ENTRYPOINT, EXPOSE, USER, ENV and LABEL. Use one instruction per line. No external frontend, ADD, instruction flags, heredocs, links or submodules are supported. RUN has no network. The source commit is pinned but base image version tags can change.
 
 Limits include 4,096 entries, a 64 MiB context archive, a 32 KiB Dockerfile, 64 instructions, a five-minute build and a 512 MiB image and export limit. Logs show planned instructions, filtered progress, the resulting image ID or a failure category. Command output is withheld.
 
+## Deploy to a private server network
+
+Use an x64 Ubuntu LTS server with Python 3 at `/usr/bin/python3`, Docker Engine 28 or newer at `/usr/bin/docker` and access to the local system Docker socket. Docker access grants extensive control of the host. Nexdock never installs Docker, changes user permissions or exposes its socket. Allow space for both the archive and its contents while Docker loads the image.
+
+1. In **Servers**, select and save the target profile. In **Builds**, refresh a successful run or choose **Latest run**. Check the source and commit carefully.
+2. Open **Deploy**. The sample serves `/` on port 8080. Compatible images run as UID and GID 65534 with a read-only root, a 1 MiB temporary directory, 128 MiB memory, 64 processes and half a CPU. Include a startup command and a BusyBox-compatible `/bin/sh`, `mkfifo`, `sleep` and `cat`. Images requiring volumes are unsupported.
+3. Optionally supply up to two different names starting with `APP_`, followed by uppercase letters, digits or underscores, up to 63 characters total. Each value takes 1–256 printable ASCII characters. Leave unused rows empty. Use only values the application is allowed to read. Anyone with sufficient privileges on the server can also access process memory.
+4. Choose **Review deploy**. Confirm the complete address, public source, commit and run number before continuing. The app streams the archive from GitHub through SSH. It saves only the run ID for recovery. Values are masked and cleared on submission or when leaving the page.
+5. **App responded** means the server received HTTP 2xx on the private Docker bridge. The displayed address is for the server. No host port or public route is created. **Check status** requests another HTTP check without redeploying or sending variables.
+
+Closing the window during transfer lets the worker finish. To resume, select the same profile, refresh the saved build and choose **Deploy → Check status**. A running container keeps its original values. A second launch cannot replace it. If the container exits, its values are lost. Enter them again for a new start. Loaded images and the private bridge can remain on the server. Public routing, restarts after reboot and rollback are outside this release.
+
 ## Local data
 
 `%LOCALAPPDATA%\Nexdock\workspace.sqlite3` contains the theme and up to 64 addresses and SSH usernames protected by [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). The theme is plain. Each address is visible in the app to the signed-in Windows user. Keep using the same Windows profile on the same computer to reopen it. Copying the executable to a different computer leaves this data behind.
 
-Schema version 3 adds the last submitted public build ID in plain text. Upgrades preserve existing profiles and preferences. Older versions cannot open the upgraded database. If another window has changed the profiles, **Reload** opens the latest saved list and discards unsaved edits in the current window.
+Schema version 3 stores the last submitted or deployment-selected public build ID in plain text. Upgrades preserve existing profiles and preferences. Older versions cannot open the upgraded database. If another window has changed the profiles, **Reload** opens the latest saved list and discards unsaved edits in the current window.
 
 ## Build and test
 
@@ -50,6 +62,7 @@ Install Visual Studio Build Tools with Desktop development with C++ and the Wind
 ```powershell
 .\apps\desktop\build.ps1
 .\tests\desktop.ps1
+python -I -B tests\deployment.py
 .\dist\Nexdock.exe
 ```
 
@@ -67,6 +80,10 @@ This builds a test-only executable restricted to a loopback address. The test cr
 ### Optional build checks
 
 `python -I -B tests/image.py` tests input and archive validation offline. The separate `.\tests\desktop.ps1 -HostedSample` check starts a **public GitHub Actions run** for the pinned sample and verifies the same run after closing and reopening the release executable. It requires the GitHub CLI access described above. CI does not trigger this check.
+
+### Optional deployment check
+
+The SSH integration test also validates the exact embedded command and a synthetic binary transfer with an offline GitHub CLI stand-in. It closes the window during transfer and resumes with an explicit status check. For a real Docker run, the manual [Disposable deployment test](.github/workflows/deploy-test.yml) on main uses a fresh GitHub-hosted VM. Supply an unexpired hello image workflow run number, or leave the input blank to build the public sample from main. This consumes Actions resources. The test uses synthetic values and requires no VPS access.
 
 ### Optional live check
 

@@ -1,5 +1,6 @@
 #include "../apps/desktop/storage.h"
 #include "../apps/desktop/builds.h"
+#include "../apps/desktop/deploy.h"
 #include <cassert>
 #include <iostream>
 
@@ -54,10 +55,82 @@ void testBuilds(const wchar_t *self) {
     assert(run.state == State::Invalid);
 }
 
+const std::string deploymentJob = "1\t.github/workflows/image.yml\tmain\tworkflow_dispatch\tsuccess\t"
+                                  "example/repo@" + std::string(40, 'a');
+const std::string deploymentItem = "456\t16384\timage-42-1\tfalse\tsha256:" + std::string(64, 'c');
+
+int deploymentChild(const std::vector<std::wstring> &args) {
+    for (const auto &arg : args)
+        if (arg.find(L"synthetic") != std::wstring::npos)
+            return 1;
+    std::string payload(16384, '\0');
+    payload[8000] = '\n';
+    if (args[0] == L"gh.exe") {
+        if (args.size() < 5 || args[3] != L"github.com")
+            return 1;
+        if (args[4] == std::wstring(deploy::api) + L"artifacts/456/zip") {
+            DWORD written;
+            return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), payload.data(), DWORD(payload.size()),
+                             &written, nullptr) && written == payload.size() ? 0 : 1;
+        }
+        std::cout << (args[4] == std::wstring(deploy::api) + L"runs/42" ? deploymentJob : deploymentItem)
+                  << "\n";
+        return 0;
+    }
+    auto expected = sshArguments({L"alice", L"example.invalid", L"2222"});
+    expected.erase(expected.begin() + 3);
+    expected.back() = L"/usr/bin/python3 -I -B -c 'import base64;exec(base64.b64decode(\""
+#include "../dist/deploy.inc"
+                      L"\"))'";
+    if (args != expected)
+        return 1;
+    std::string body;
+    char block[1024];
+    DWORD n;
+    while (ReadFile(GetStdHandle(STD_INPUT_HANDLE), block, sizeof block, &n, nullptr) && n)
+        body.append(block, n);
+    auto tail = "example/repo " + std::string(40, 'a') + " 42";
+    if (body != "CHECK1 " + tail + "\n" &&
+        body != "DEPLOY1 " + tail + " 1 16384 " + std::string(64, 'c') +
+                " 1\nAPP_TEST=synthetic $x ; & =\n" + payload)
+        return 1;
+    constexpr char live[] = "LIVE 172.18.0.2\n";
+    return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), live, sizeof(live) - 1, &n, nullptr) ? 0 : 1;
+}
+
+void testDeployment(const wchar_t *self) {
+    using namespace deploy;
+    Variables values;
+    assert(!values.add(L"PATH", L"bad") && !values.add(L"APP_FOO", L"bad\nline"));
+    assert(!values.add(L"APP_BAD", std::wstring(257, L'x')));
+    assert(values.add(L"APP_TEST", L"synthetic $x ; & =") && !values.add(L"APP_TEST", L"duplicate"));
+    builds::Run run{builds::State::Succeeded, L"42", L"example/repo", std::wstring(40, L'a')};
+    auto target = L"alice@example.invalid:2222";
+    auto result = execute(run, target, &values, self, self);
+    assert(result.code == Code::Live && result.address == L"172.18.0.2:8080");
+    assert(!values.length && !values.bytes[10]);
+    assert(execute(run, target, nullptr, self, self).code == Code::Live);
+    run.id = L"43";
+    assert(execute(run, target, &values, self, self).code == Code::Artifact);
+    run.state = builds::State::Failed;
+    assert(execute(run, target, &values, self, self).code == Code::Invalid);
+    for (auto invalid : {L"LIVE 8.8.8.8", L"LIVE 10.0.0.256", L"LIVE 10.0.0.1.", L"LIVE 192.168.1",
+                         L"LIVE 10.0.0.1\nextra", L"unexpected"})
+        assert(parse(invalid).code == Code::Ssh);
+    assert(parse(L"EXISTS").code == Code::Exists && parse(L"CONFLICT").code == Code::Conflict);
+}
+
 int wmain(int argc, wchar_t **argv) {
     // This test executable doubles as a stand-in for the child process.
     if (argc > 1) {
         std::vector<std::wstring> command(argv, argv + argc);
+        if (command[1] == L"api" || command.back().find(L"/usr/bin/python3 ") == 0)
+            return deploymentChild(command);
+        if (command[0] == L"gh.exe" && command[1] == L"run" && argc >= 4 &&
+            (command[2] == L"list" || (command[2] == L"view" && command[3] == L"42"))) {
+            std::cout << "42\tcompleted\tsuccess\texample/repo@" << std::string(40, 'a') << "\n";
+            return 0;
+        }
         if (command == std::vector<std::wstring>{L"gh.exe", L"workflow", L"run", L"image.yml", L"--repo",
                        builds::repo, L"--ref", L"main", L"-f", L"source=example/repo", L"-f",
                        L"revision=" + std::wstring(40, L'a')}) {
@@ -86,6 +159,7 @@ int wmain(int argc, wchar_t **argv) {
     wchar_t self[MAX_PATH]{};
     assert(GetModuleFileName(nullptr, self, MAX_PATH));
     testBuilds(self);
+    testDeployment(self);
     assert(std::find(args.begin(), args.end(), L"-oIdentityFile=none") != args.end());
     assert(std::find(args.begin(), args.end(), L"-oIdentityAgent=none") == args.end());
     assert(runCheck(*server, self) == Status::Verified);
@@ -179,5 +253,5 @@ int wmain(int argc, wchar_t **argv) {
     assert(sqlite3_exec(db, "PRAGMA user_version=99", nullptr, nullptr, nullptr) == SQLITE_OK);
     assert(!update(file, Action::SaveTheme, loaded));
     sqlite3_close(db);
-    std::cout << "Build requests, metrics, SSH, profile, migration, theme and storage checks passed.\n";
+    std::cout << "Build, deployment, metrics, SSH, profile, migration, theme and storage checks passed.\n";
 }
